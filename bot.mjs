@@ -723,13 +723,65 @@ async function handleTelegramForumMessage(message) {
     return;
   }
 
-  await session.api.sendMessage(
-    {
-      msg: text,
-    },
-    topicInfo.threadId,
-    topicInfo.threadType
-  );
+  // Nếu message có media (photo/video/document), tải file từ Telegram và gửi sang Zalo
+  try {
+    if (message.photo || message.video || message.document) {
+      // hàm tải file từ Telegram và trả về { mime, base64 }
+      async function downloadTelegramFile(fileObj) {
+        // fileObj có thể là array (photo sizes) hoặc object
+        let fileId = null;
+        if (Array.isArray(fileObj)) {
+          // photo: chọn kích thước lớn nhất
+          fileId = fileObj[fileObj.length - 1].file_id;
+        } else if (fileObj.file_id) {
+          fileId = fileObj.file_id;
+        } else {
+          return null;
+        }
+
+        const fileInfo = await tg('getFile', { file_id: fileId });
+        if (!fileInfo || !fileInfo.file_path) return null;
+        const url = `https://api.telegram.org/file/bot${TELEGRAM_BOT_TOKEN}/${fileInfo.file_path}`;
+        const res = await fetch(url);
+        if (!res.ok) return null;
+        const buf = Buffer.from(await res.arrayBuffer());
+        const contentType = res.headers.get('content-type') || '';
+        const base64 = `data:${contentType};base64,${buf.toString('base64')}`;
+        return { mime: contentType, base64 };
+      }
+
+      if (message.photo) {
+        const file = await downloadTelegramFile(message.photo);
+        if (file) {
+          await session.api.sendMessage({ attachments: [{ type: 'image', data: { base64: file.base64 } }] }, topicInfo.threadId, topicInfo.threadType);
+        }
+      } else if (message.video) {
+        const file = await downloadTelegramFile(message.video);
+        if (file) {
+          await session.api.sendMessage({ attachments: [{ type: 'video', data: { base64: file.base64 } }] }, topicInfo.threadId, topicInfo.threadType);
+        }
+      } else if (message.document) {
+        const file = await downloadTelegramFile(message.document);
+        if (file) {
+          // gửi như file đính kèm (dùng type 'file' hoặc 'attachment')
+          await session.api.sendMessage({ attachments: [{ type: 'file', data: { base64: file.base64, filename: message.document.file_name } }] }, topicInfo.threadId, topicInfo.threadType);
+        }
+      }
+
+      // gửi kèm caption/texte nếu có
+      if (message.caption) {
+        await session.api.sendMessage({ msg: message.caption }, topicInfo.threadId, topicInfo.threadType);
+      }
+      return;
+    }
+  } catch (err) {
+    console.error('Forward media to Zalo failed:', err);
+    await sendForumMessage(topicId, 'Không thể gửi file đến Zalo: ' + String(err?.message || err));
+    return;
+  }
+
+  // Nếu không có media, gửi text bình thường
+  await session.api.sendMessage({ msg: text }, topicInfo.threadId, topicInfo.threadType);
 }
 
 async function handleTelegramMessage(message) {

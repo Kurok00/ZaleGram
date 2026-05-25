@@ -1,5 +1,7 @@
 .env
 node_modules/
 credentials/
+relay-state.json
+temp_downloads/
 __pycache__/
 *.pyc

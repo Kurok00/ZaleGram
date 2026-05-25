@@ -38,6 +38,8 @@ if (!fs.existsSync(CREDENTIALS_DIR)) {
 const sessions = new Map();
 const loginInProgress = new Set();
 const RELAY_STATE_PATH = path.join(REPO_ROOT, "relay-state.json");
+const RELAY_STATE_BACKUP_FILE_NAME = "zalegram-relay-state.json";
+const RELAY_STATE_BACKUP_CAPTION = "ZaleGram relay state backup";
 const REPLAY_BIND_HINT = "Dùng /bind bằng cách reply vào tin nhắn này để tạo topic riêng.";
 
 function parseChatId(value) {
@@ -49,19 +51,25 @@ function parseChatId(value) {
 }
 
 const FORUM_CHAT_ID = parseChatId(process.env.TELEGRAM_FORUM_CHAT_ID);
+const TELEGRAM_STATE_BACKUP_TOPIC_ID = parseChatId(process.env.TELEGRAM_STATE_BACKUP_TOPIC_ID);
 const relayInboxTopics = new Map();
 const relayThreadTopics = new Map();
 const relayTopicThreads = new Map();
 const relayMessageIndex = new Map();
+let relayStateBackupTimer = null;
+let relayStateBackupInProgress = false;
+let relayStateBackupQueued = false;
 
-function loadRelayState() {
-  if (!fs.existsSync(RELAY_STATE_PATH)) return;
-
+function applyRelayState(parsed) {
   try {
-    const parsed = JSON.parse(fs.readFileSync(RELAY_STATE_PATH, "utf8"));
     const inboxes = parsed?.inboxes || {};
     const threads = parsed?.threads || {};
     const messages = parsed?.messages || {};
+
+    relayInboxTopics.clear();
+    relayThreadTopics.clear();
+    relayTopicThreads.clear();
+    relayMessageIndex.clear();
 
     for (const [userId, info] of Object.entries(inboxes)) {
       if (!info?.topicId) continue;
@@ -102,12 +110,15 @@ function loadRelayState() {
         senderName: info.senderName || null,
       });
     }
+
+    return true;
   } catch (error) {
-    console.error("Failed to load relay state:", error);
+    console.error("Failed to apply relay state:", error);
+    return false;
   }
 }
 
-function saveRelayState() {
+function serializeRelayState() {
   const inboxes = {};
   const threads = {};
   const messages = {};
@@ -124,10 +135,25 @@ function saveRelayState() {
     messages[messageId] = info;
   }
 
-  fs.writeFileSync(RELAY_STATE_PATH, JSON.stringify({ inboxes, threads, messages }, null, 2), "utf8");
+  return { inboxes, threads, messages };
 }
 
-loadRelayState();
+function loadRelayStateFromDisk() {
+  if (!fs.existsSync(RELAY_STATE_PATH)) return false;
+
+  try {
+    const parsed = JSON.parse(fs.readFileSync(RELAY_STATE_PATH, "utf8"));
+    return applyRelayState(parsed);
+  } catch (error) {
+    console.error("Failed to load relay state from disk:", error);
+    return false;
+  }
+}
+
+function saveRelayState() {
+  fs.writeFileSync(RELAY_STATE_PATH, JSON.stringify(serializeRelayState(), null, 2), "utf8");
+  scheduleRelayStateBackup();
+}
 
 function credentialsPathOf(userId) {
   return path.join(CREDENTIALS_DIR, `${userId}.json`);
@@ -290,6 +316,131 @@ async function sendForumMessage(threadId, text, extra = {}) {
     message_thread_id: threadId,
     ...extra,
   });
+}
+
+async function sendDocument(chatId, buffer, fileName, extra = {}) {
+  const form = new FormData();
+  form.append("chat_id", String(chatId));
+  for (const [key, value] of Object.entries(extra)) {
+    if (value !== undefined && value !== null) form.append(key, String(value));
+  }
+  form.append("document", new Blob([buffer], { type: "application/json" }), fileName);
+
+  const res = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument`, {
+    method: "POST",
+    body: form,
+  });
+  const data = await res.json();
+  if (!data.ok) {
+    throw new Error(`Telegram API error (sendDocument): ${data.description || "unknown"}`);
+  }
+  return data.result;
+}
+
+function scheduleRelayStateBackup() {
+  if (!FORUM_CHAT_ID) return;
+  if (relayStateBackupTimer) clearTimeout(relayStateBackupTimer);
+  relayStateBackupTimer = setTimeout(() => {
+    relayStateBackupTimer = null;
+    backupRelayStateToTelegram().catch((error) => {
+      console.error("Failed to backup relay state to Telegram:", error);
+    });
+  }, 1000);
+}
+
+async function backupRelayStateToTelegram() {
+  if (!FORUM_CHAT_ID) return null;
+
+  if (relayStateBackupInProgress) {
+    relayStateBackupQueued = true;
+    return null;
+  }
+
+  relayStateBackupInProgress = true;
+  try {
+    const payload = Buffer.from(JSON.stringify(serializeRelayState(), null, 2), "utf8");
+    const extra = {
+      caption: RELAY_STATE_BACKUP_CAPTION,
+      disable_notification: true,
+    };
+    if (TELEGRAM_STATE_BACKUP_TOPIC_ID) {
+      extra.message_thread_id = TELEGRAM_STATE_BACKUP_TOPIC_ID;
+    }
+
+    const sent = await sendDocument(FORUM_CHAT_ID, payload, RELAY_STATE_BACKUP_FILE_NAME, extra);
+    if (sent?.message_id) {
+      try {
+        await tg("pinChatMessage", {
+          chat_id: FORUM_CHAT_ID,
+          message_id: sent.message_id,
+          disable_notification: true,
+        });
+      } catch (error) {
+        console.error("Failed to pin relay state backup:", error);
+      }
+    }
+    return sent;
+  } finally {
+    relayStateBackupInProgress = false;
+    if (relayStateBackupQueued) {
+      relayStateBackupQueued = false;
+      scheduleRelayStateBackup();
+    }
+  }
+}
+
+async function downloadTelegramFileById(fileId) {
+  const fileInfo = await tg("getFile", { file_id: fileId });
+  if (!fileInfo?.file_path) return null;
+
+  const url = `https://api.telegram.org/file/bot${TELEGRAM_BOT_TOKEN}/${fileInfo.file_path}`;
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(`Failed to download Telegram file: HTTP ${res.status}`);
+  }
+  return Buffer.from(await res.arrayBuffer());
+}
+
+async function restoreRelayStateFromTelegramBackup() {
+  if (!FORUM_CHAT_ID) return false;
+
+  const chat = await tg("getChat", { chat_id: FORUM_CHAT_ID });
+  const pinned = chat?.pinned_message;
+  const document = pinned?.document;
+  const isRelayBackup =
+    document?.file_id &&
+    (document.file_name === RELAY_STATE_BACKUP_FILE_NAME ||
+      pinned?.caption === RELAY_STATE_BACKUP_CAPTION);
+
+  if (!isRelayBackup) return false;
+
+  const buffer = await downloadTelegramFileById(document.file_id);
+  if (!buffer) return false;
+
+  const parsed = JSON.parse(buffer.toString("utf8"));
+  if (!applyRelayState(parsed)) return false;
+
+  fs.writeFileSync(RELAY_STATE_PATH, JSON.stringify(serializeRelayState(), null, 2), "utf8");
+  console.log(`Restored relay state from pinned Telegram backup message ${pinned.message_id}.`);
+  return true;
+}
+
+async function initializeRelayState() {
+  if (loadRelayStateFromDisk()) {
+    scheduleRelayStateBackup();
+    return;
+  }
+
+  try {
+    const restored = await restoreRelayStateFromTelegramBackup();
+    if (!restored) {
+      console.log("No local relay state or pinned Telegram relay-state backup found.");
+    } else {
+      scheduleRelayStateBackup();
+    }
+  } catch (error) {
+    console.error("Failed to restore relay state from Telegram:", error);
+  }
 }
 
 // Admin chat for alerts (falls back to forum chat if not set)
@@ -643,6 +794,17 @@ function parseBindCommand(text) {
   return rest || null;
 }
 
+function handleDebugState(chatId) {
+  const threadsCount = relayThreadTopics.size;
+  const topicsCount = relayTopicThreads.size;
+  const topicKeys = Array.from(relayTopicThreads.keys()).join(", ");
+  
+  tg("sendMessage", {
+    chat_id: chatId,
+    text: `Debug State:\n- Threads: ${threadsCount}\n- Topics: ${topicsCount}\n- Topic IDs: ${topicKeys}`
+  }).catch(console.error);
+}
+
 function topicInfoForReply(message) {
   const replyMessageId = message?.reply_to_message?.message_id;
   if (!replyMessageId) return null;
@@ -826,6 +988,11 @@ async function handleTelegramMessage(message) {
   const userId = message?.from?.id;
   if (!chatId || !userId) return;
 
+  if (text === "/debug_state") {
+    handleDebugState(chatId);
+    return;
+  }
+
   if (FORUM_CHAT_ID && chatId === FORUM_CHAT_ID && message?.message_thread_id) {
     return handleTelegramForumMessage(message);
   }
@@ -880,7 +1047,7 @@ async function run() {
   }
 }
 
-run().catch((err) => {
+initializeRelayState().then(run).catch((err) => {
   console.error(err);
   process.exit(1);
 });

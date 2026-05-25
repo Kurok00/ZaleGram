@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import fetch from "node-fetch";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 

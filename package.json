@@ -1,0 +1,16 @@
+{
+  "name": "zalegram",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Telegram bot bridge for Zalo using zca-js",
+  "scripts": {
+    "start": "node bot.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "zca-js": "2.1.2"
+  }
+}

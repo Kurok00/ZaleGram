@@ -1,10 +1,10 @@
 # ZaleGram
 
-Telegram bot bridge để quản lý đăng nhập/đăng xuất Zalo bằng **zlapi** (API không chính thức).
+Telegram bot bridge để đăng nhập/đăng xuất Zalo bằng **zca-js** (API không chính thức).
 
 ## Cảnh báo quan trọng
 
-- `zlapi` là API **không chính thức** (dựa trên mô phỏng web client).
+- `zca-js` là API **không chính thức** (mô phỏng web client).
 - Có rủi ro vi phạm điều khoản sử dụng của Zalo.
 - Có thể bị khóa tài khoản nếu dùng không đúng cách.
 - Chỉ nên dùng cho mục đích học tập / thử nghiệm, tự chịu trách nhiệm khi vận hành.
@@ -12,20 +12,19 @@ Telegram bot bridge để quản lý đăng nhập/đăng xuất Zalo bằng **z
 ## Tính năng hiện có
 
 - `/start`: hiển thị hướng dẫn nhanh.
-- `/login`: đăng nhập Zalo qua hội thoại Telegram (phone, password, imei, cookies tùy chọn).
+- `/login`: đăng nhập Zalo bằng QR theo luồng chuẩn `zca-js`.
 - `/status`: kiểm tra trạng thái phiên hiện tại.
-- `/logout`: xóa phiên đăng nhập đang lưu trên bot.
-- `/cancel`: hủy luồng login đang thực hiện.
+- `/logout`: xóa phiên đăng nhập + credentials đã lưu.
 
 ## Yêu cầu
 
-- Python 3.10+
+- Node.js 18+
 - Telegram Bot Token (từ BotFather)
 
 ## Cài đặt
 
 ```bash
-pip install -r requirements.txt
+npm install
 cp .env.example .env
 ```
 
@@ -38,21 +37,14 @@ TELEGRAM_BOT_TOKEN=your_telegram_bot_token
 ## Chạy bot
 
 ```bash
-python bot.py
+npm start
 ```
 
-## Ghi chú sử dụng `/login`
+## Ghi chú đăng nhập `/login`
 
-Bot sẽ hỏi lần lượt:
-1. Số điện thoại Zalo
-2. Mật khẩu
-3. IMEI
-4. Cookies JSON (có thể nhập `skip` nếu không dùng)
-
-Ví dụ cookies hợp lệ:
-
-```json
-{"zpw_sek":"...","_ga":"..."}
-```
+- Bot tạo và gửi ảnh QR trực tiếp vào Telegram.
+- Bạn mở app Zalo trên điện thoại để quét QR và xác nhận đăng nhập.
+- Sau khi login thành công, bot lưu credentials (`cookie`, `imei`, `userAgent`) theo kiểu `zca-js` trong thư mục `credentials/` để tái sử dụng.
+- Nếu credentials hết hạn/hỏng, bot sẽ tự yêu cầu login QR lại.
 
 > Khuyến nghị: chỉ login trong private chat với bot để tránh lộ thông tin nhạy cảm.

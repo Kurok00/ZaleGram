@@ -88,9 +88,9 @@ function applyRelayState(parsed) {
       relayThreadTopics.set(threadKey, {
         topicId: info.topicId,
         topicName: info.topicName || null,
-        userId: info.userId || null,
-        threadType: info.threadType || null,
-        threadId: info.threadId || null,
+        userId: info.userId ?? null,
+        threadType: info.threadType ?? null,
+        threadId: info.threadId ?? null,
       });
       relayTopicThreads.set(String(info.topicId), {
         kind: "thread",
@@ -102,11 +102,11 @@ function applyRelayState(parsed) {
     for (const [messageId, info] of Object.entries(messages)) {
       if (!info?.threadKey) continue;
       relayMessageIndex.set(String(messageId), {
-        userId: info.userId || null,
+        userId: info.userId ?? null,
         threadKey: info.threadKey,
-        threadType: info.threadType || null,
-        threadId: info.threadId || null,
-        senderId: info.senderId || null,
+        threadType: info.threadType ?? null,
+        threadId: info.threadId ?? null,
+        senderId: info.senderId ?? null,
         senderName: info.senderName || null,
       });
     }
@@ -250,6 +250,26 @@ function setInboxTopicInfo(userId, topicInfo) {
 function setRelayMessageIndex(messageId, info) {
   relayMessageIndex.set(String(messageId), info);
   saveRelayState();
+}
+
+function refreshRelayTopicMetadata(threadKey, message, userId) {
+  const topicInfo = getRelayTopicInfo(threadKey);
+  if (!topicInfo) return;
+
+  const nextInfo = {
+    ...topicInfo,
+    userId: topicInfo.userId ?? userId,
+    threadType: topicInfo.threadType ?? message.type,
+    threadId: topicInfo.threadId ?? message.threadId,
+  };
+
+  if (
+    nextInfo.userId !== topicInfo.userId ||
+    nextInfo.threadType !== topicInfo.threadType ||
+    nextInfo.threadId !== topicInfo.threadId
+  ) {
+    setRelayTopicInfo(threadKey, nextInfo);
+  }
 }
 
 function deleteRelayMessageIndex(messageId) {
@@ -589,6 +609,7 @@ async function ensureRelayBridge(session, userId, chatId) {
 
       const threadKey = threadKeyForZaloMessage(userId, message);
       const boundTopicInfo = getRelayTopicInfo(threadKey);
+      if (boundTopicInfo) refreshRelayTopicMetadata(threadKey, message, userId);
       const destinationTopicInfo = boundTopicInfo || (await ensureInboxTopic(session, userId));
       // Ưu tiên gửi media nếu có
       let sentMessage = null;

@@ -11,6 +11,7 @@
     "node": ">=18.0.0"
   },
   "dependencies": {
+    "node-fetch": "^3.3.2",
     "zca-js": "2.1.2"
   }
 }

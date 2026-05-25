@@ -259,7 +259,8 @@ function getInboxTopicInfo(userId) {
 }
 
 function inboxKeyForZaloMessage(userId, message) {
-  return threadKeyForZaloMessage(userId, message);
+  // Dùng prefix "inbox:" để phân biệt với threadKey, tránh xung đột key
+  return `inbox:${threadKeyForZaloMessage(userId, message)}`;
 }
 
 function inboxTopicNameForZaloMessage(userId, message) {
@@ -419,7 +420,7 @@ function deleteRelayMessageIndex(messageId) {
 }
 
 async function ensureInboxTopic(session, userId, message = null) {
-  const inboxKey = message ? inboxKeyForZaloMessage(userId, message) : String(userId);
+  const inboxKey = message ? inboxKeyForZaloMessage(userId, message) : `inbox:${String(userId)}`;
   const fallbackTopicName = message ? inboxTopicNameForZaloMessage(userId, message) : `Inbox ${userId}`;
   let topicInfo = getInboxTopicInfo(inboxKey);
   if (topicInfo) return topicInfo;
@@ -784,6 +785,7 @@ async function sendZaloRelayToTelegramTopic(message, destinationTopicInfo, capti
 async function ensureRelayBridge(session, userId, chatId) {
   if (!session || session.relayListenerStarted || !session.api?.listener) return;
 
+  // Impostare subito il flag per prevenire race condition (doppia registrazione del listener)
   session.relayListenerStarted = true;
 
   session.api.listener.on("message", async (message) => {
@@ -1018,7 +1020,7 @@ async function handleStatus(userId, chatId) {
   }
 
   const topicCount = relayThreadTopics.size;
-  const inboxTopic = getInboxTopicInfo(userId);
+  const inboxTopic = getInboxTopicInfo(`inbox:${String(userId)}`);
   await sendMessage(
     chatId,
     `Đang đăng nhập Zalo.\nThời điểm tạo phiên: ${session.createdAt}\nInbox topic: ${inboxTopic?.topicId || "chưa tạo"}\nForum topics đã map: ${topicCount}`

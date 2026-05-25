@@ -650,11 +650,6 @@ async function handleTelegramMessage(message) {
     await sendMessage(chatId, `Bot version: 1.0.0\nUptime: ${Math.floor(uptime)}s`);
     return;
   }
-  if (text.startsWith("/restart")) {
-    await sendMessage(chatId, "♻️ Restarting bot...");
-    process.exit(0); // Render sẽ tự restart lại bot
-    return;
-  }
 
   if (text) {
     const session = sessions.get(userId);

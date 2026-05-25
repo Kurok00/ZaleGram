@@ -367,6 +367,18 @@ async function sendForumMessage(threadId, text, extra = {}) {
   });
 }
 
+async function sendForumContextMessage(topicInfo, text, extra = {}) {
+  if (topicInfo?.topicId) {
+    return sendForumMessage(topicInfo.topicId, text, extra);
+  }
+
+  if (!FORUM_CHAT_ID) {
+    throw new Error("TELEGRAM_FORUM_CHAT_ID is not configured.");
+  }
+
+  return sendMessage(FORUM_CHAT_ID, text, extra);
+}
+
 async function sendDocument(chatId, buffer, fileName, extra = {}) {
   const form = new FormData();
   form.append("chat_id", String(chatId));
@@ -866,7 +878,7 @@ async function handleForumBindCommand(message, topicMapping, topicInfo) {
   const replyInfo = topicInfoForReply(message);
 
   if (!replyInfo) {
-    await sendForumMessage(topicInfo.topicId, "Hãy reply /bind vào đúng tin nhắn Zalo đã được chuyển vào Inbox topic.");
+    await sendForumContextMessage(topicInfo, "Hãy reply /bind vào đúng tin nhắn Zalo đã được chuyển vào Inbox topic.");
     return;
   }
 
@@ -878,7 +890,7 @@ async function handleForumBindCommand(message, topicMapping, topicInfo) {
 
   const session = getSessionByUserId(replyInfo.userId);
   if (!session) {
-    await sendForumMessage(topicInfo.topicId, "Không tìm thấy session Zalo tương ứng để bind.");
+    await sendForumContextMessage(topicInfo, "Không tìm thấy session Zalo tương ứng để bind.");
     return;
   }
 
@@ -906,7 +918,7 @@ async function handleForumBindCommand(message, topicMapping, topicInfo) {
   }
 
   await sendForumMessage(newTopicInfo.topicId, `Đã bind topic riêng cho người gửi này. Từ giờ tin nhắn tiếp theo sẽ đi thẳng vào topic này.`);
-  await sendForumMessage(topicInfo.topicId, `Đã bind thành công sang topic ${newTopicInfo.topicId}. Topic Inbox này sẽ được xoá để tránh rối.`);
+  await sendForumContextMessage(topicInfo, `Đã bind thành công sang topic ${newTopicInfo.topicId}. Topic Inbox này sẽ được xoá để tránh rối.`);
 
   // Xoá topic Inbox cũ trên Telegram (nếu là topic Inbox)
   if (topicMapping.kind === "inbox" && topicInfo.topicId) {
@@ -1057,8 +1069,18 @@ async function handleTelegramMessage(message) {
     return;
   }
 
-  if (FORUM_CHAT_ID && chatId === FORUM_CHAT_ID && message?.message_thread_id) {
-    return handleTelegramForumMessage(message);
+  if (FORUM_CHAT_ID && chatId === FORUM_CHAT_ID) {
+    if (message?.message_thread_id) {
+      return handleTelegramForumMessage(message);
+    }
+
+    if (text.startsWith("/bind")) {
+      return handleForumBindCommand(
+        message,
+        { kind: "inbox", userId: String(userId) },
+        { topicId: null, chatId }
+      );
+    }
   }
 
   if (text.startsWith("/start")) return handleStart(chatId);

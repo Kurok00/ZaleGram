@@ -292,6 +292,48 @@ async function sendForumMessage(threadId, text, extra = {}) {
   });
 }
 
+// Admin chat for alerts (falls back to forum chat if not set)
+const ADMIN_CHAT_ID = parseChatId(process.env.TELEGRAM_ADMIN_CHAT_ID) || FORUM_CHAT_ID || null;
+
+async function sendAdminMessage(text, extra = {}) {
+  if (!ADMIN_CHAT_ID) return null;
+  try {
+    return await sendMessage(ADMIN_CHAT_ID, text, extra);
+  } catch (err) {
+    console.error('Failed to send admin alert:', err);
+    return null;
+  }
+}
+
+// Periodic health heartbeat to admin chat
+const HEALTH_PING_INTERVAL_MS = Number(process.env.HEALTH_PING_INTERVAL_MS || 5 * 60 * 1000); // default 5 minutes
+if (ADMIN_CHAT_ID) {
+  setInterval(() => {
+    try {
+      sendAdminMessage(`✅ ZaleGram bot is alive. Uptime: ${Math.floor(process.uptime())}s`);
+    } catch (e) {
+      console.error('Health ping failed:', e);
+    }
+  }, HEALTH_PING_INTERVAL_MS);
+}
+
+// Global process error handlers to notify admin when possible
+process.on('uncaughtException', async (err) => {
+  console.error('Uncaught exception:', err);
+  try {
+    await sendAdminMessage(`⚠️ ZaleGram bot crashed with uncaught exception:\n${String(err && err.stack ? err.stack : err)}`);
+  } catch (_) {}
+  // Let the process exit after notifying
+  process.exit(1);
+});
+
+process.on('unhandledRejection', async (reason) => {
+  console.error('Unhandled rejection:', reason);
+  try {
+    await sendAdminMessage(`⚠️ ZaleGram bot unhandled promise rejection:\n${String(reason)}`);
+  } catch (_) {}
+});
+
 async function sendPhoto(chatId, base64Png, caption) {
   const cleanedBase64 = String(base64Png || "").replace(/^data:image\/png;base64,/, "");
   const form = new FormData();

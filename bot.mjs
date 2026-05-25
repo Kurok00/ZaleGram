@@ -258,6 +258,16 @@ function getInboxTopicInfo(userId) {
   return relayInboxTopics.get(String(userId)) || null;
 }
 
+function inboxKeyForZaloMessage(userId, message) {
+  return threadKeyForZaloMessage(userId, message);
+}
+
+function inboxTopicNameForZaloMessage(userId, message) {
+  const rawName = message.data?.dName || message.data?.uidFrom || message.threadId || userId;
+  const topicName = `Inbox: ${rawName}`;
+  return topicName.slice(0, 128);
+}
+
 function setRelayTopicInfo(threadKey, topicInfo) {
   relayThreadTopics.set(threadKey, topicInfo);
   relayTopicThreads.set(String(topicInfo.topicId), {
@@ -408,8 +418,10 @@ function deleteRelayMessageIndex(messageId) {
   saveRelayState();
 }
 
-async function ensureInboxTopic(session, userId) {
-  let topicInfo = getInboxTopicInfo(userId);
+async function ensureInboxTopic(session, userId, message = null) {
+  const inboxKey = message ? inboxKeyForZaloMessage(userId, message) : String(userId);
+  const fallbackTopicName = message ? inboxTopicNameForZaloMessage(userId, message) : `Inbox ${userId}`;
+  let topicInfo = getInboxTopicInfo(inboxKey);
   if (topicInfo) return topicInfo;
 
   if (!FORUM_CHAT_ID) {
@@ -418,14 +430,14 @@ async function ensureInboxTopic(session, userId) {
 
   const createdTopic = await tg("createForumTopic", {
     chat_id: FORUM_CHAT_ID,
-    name: `Inbox ${userId}`,
+    name: fallbackTopicName,
   });
 
   topicInfo = {
     topicId: createdTopic.message_thread_id,
-    topicName: createdTopic.name || `Inbox ${userId}`,
+    topicName: createdTopic.name || fallbackTopicName,
   };
-  setInboxTopicInfo(userId, topicInfo);
+  setInboxTopicInfo(inboxKey, topicInfo);
 
   return topicInfo;
 }
@@ -463,8 +475,7 @@ function formatZaloRelayMessage(message, { pendingBind = false } = {}) {
     // In đậm tên người gửi, sau đó là nội dung
     text = `*${sender}*: ${body}`;
   } else {
-    // Cá nhân chỉ gửi nội dung
-    text = body;
+    text = pendingBind ? `${sender}\n${body}` : body;
   }
   if (pendingBind) text += `\n${REPLAY_BIND_HINT}`;
   return text;
@@ -786,7 +797,7 @@ async function ensureRelayBridge(session, userId, chatId) {
       const threadKey = threadKeyForZaloMessage(userId, message);
       const boundTopicInfo = getRelayTopicInfo(threadKey);
       if (boundTopicInfo) refreshRelayTopicMetadata(threadKey, message, userId);
-      let destinationTopicInfo = boundTopicInfo || (await ensureInboxTopic(session, userId));
+      let destinationTopicInfo = boundTopicInfo || (await ensureInboxTopic(session, userId, message));
       let pendingBind = !boundTopicInfo;
       logBackend("zalo_message_relay_start", {
         userId: String(userId),
@@ -819,10 +830,10 @@ async function ensureRelayBridge(session, userId, chatId) {
         if (boundTopicInfo) {
           deleteRelayTopicInfo(threadKey, "telegram_message_thread_not_found");
         } else {
-          deleteInboxTopicInfo(userId, "telegram_message_thread_not_found");
+          deleteInboxTopicInfo(inboxKeyForZaloMessage(userId, message), "telegram_message_thread_not_found");
         }
 
-        destinationTopicInfo = await ensureInboxTopic(session, userId);
+        destinationTopicInfo = await ensureInboxTopic(session, userId, message);
         pendingBind = true;
         sentMessage = await sendZaloRelayToTelegramTopic(
           message,

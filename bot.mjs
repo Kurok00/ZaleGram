@@ -1108,6 +1108,21 @@ function topicInfoForReply(message) {
   return replyInfo;
 }
 
+async function safeSendForumContextMessage(topicInfo, text, extra = {}) {
+  try {
+    await sendForumContextMessage(topicInfo, text, extra);
+  } catch (err) {
+    if (isTelegramMessageThreadNotFound(err)) {
+      logBackend("forum_context_message_thread_not_found", {
+        topicId: topicInfo?.topicId ?? null,
+        text: text.slice(0, 80),
+      });
+    } else {
+      throw err;
+    }
+  }
+}
+
 async function handleForumBindCommand(message, topicMapping, topicInfo) {
   const customTopicName = parseBindCommand(message?.text || "");
   logBackend("bind_command_received", {
@@ -1128,7 +1143,7 @@ async function handleForumBindCommand(message, topicMapping, topicInfo) {
       messageId: message?.message_id || null,
       replyMessageId: message?.reply_to_message?.message_id || null,
     });
-    await sendForumContextMessage(topicInfo, "Hãy reply /bind vào đúng tin nhắn Zalo đã được chuyển vào Inbox topic.");
+    await safeSendForumContextMessage(topicInfo, "Hãy reply /bind vào đúng tin nhắn Zalo đã được chuyển vào Inbox topic.");
     return;
   }
 
@@ -1144,17 +1159,8 @@ async function handleForumBindCommand(message, topicMapping, topicInfo) {
     return;
   }
 
-  const session = getSessionByUserId(replyInfo.userId);
-  if (!session) {
-    logBackend("bind_command_failed", {
-      reason: "missing_session",
-      userId: replyInfo.userId ?? null,
-      threadKey: replyInfo.threadKey,
-    });
-    await sendForumContextMessage(topicInfo, "Không tìm thấy session Zalo tương ứng để bind.");
-    return;
-  }
-
+  // Không cần session để tạo binding — chỉ cần metadata từ replyInfo.
+  // Session sẽ được dùng khi thực sự gửi tin nhắn sang Zalo.
   const sourceName = customTopicName || `Zalo: ${replyInfo.senderName || replyInfo.senderId || replyInfo.threadId}`;
 
   const createdTopic = await tg("createForumTopic", {
@@ -1187,7 +1193,7 @@ async function handleForumBindCommand(message, topicMapping, topicInfo) {
   }
 
   await sendForumMessage(newTopicInfo.topicId, `Đã bind topic riêng cho người gửi này. Từ giờ tin nhắn tiếp theo sẽ đi thẳng vào topic này.`);
-  await sendForumContextMessage(topicInfo, `Đã bind thành công sang topic ${newTopicInfo.topicId}. Topic Inbox này sẽ được xoá để tránh rối.`);
+  await safeSendForumContextMessage(topicInfo, `Đã bind thành công sang topic ${newTopicInfo.topicId}. Topic Inbox này sẽ được xoá để tránh rối.`);
 
   // Xoá topic Inbox cũ trên Telegram (nếu là topic Inbox)
   if (topicMapping.kind === "inbox" && topicInfo.topicId) {

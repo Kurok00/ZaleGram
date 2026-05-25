@@ -106,6 +106,11 @@ function isTelegramPollingConflict(error) {
   );
 }
 
+function isTelegramMessageThreadNotFound(error) {
+  const description = String(error?.description || error?.message || error || "");
+  return description.toLowerCase().includes("message thread not found");
+}
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -270,6 +275,23 @@ function setRelayTopicInfo(threadKey, topicInfo) {
   saveRelayState();
 }
 
+function deleteRelayTopicInfo(threadKey, reason) {
+  const topicInfo = relayThreadTopics.get(threadKey);
+  if (!topicInfo) return;
+
+  relayThreadTopics.delete(threadKey);
+  if (topicInfo.topicId) relayTopicThreads.delete(String(topicInfo.topicId));
+  logBackend("relay_topic_deleted", {
+    reason,
+    threadKey,
+    topicId: topicInfo.topicId ?? null,
+    userId: topicInfo.userId ?? null,
+    threadType: topicInfo.threadType ?? null,
+    threadId: topicInfo.threadId ?? null,
+  });
+  saveRelayState();
+}
+
 function getTopicMapping(topicId) {
   const key = String(topicId);
   const existing = relayTopicThreads.get(key);
@@ -315,6 +337,20 @@ function setInboxTopicInfo(userId, topicInfo) {
     userId: String(userId),
     topicId: topicInfo.topicId,
     topicName: topicInfo.topicName || null,
+  });
+  saveRelayState();
+}
+
+function deleteInboxTopicInfo(userId, reason) {
+  const topicInfo = relayInboxTopics.get(String(userId));
+  if (!topicInfo) return;
+
+  relayInboxTopics.delete(String(userId));
+  if (topicInfo.topicId) relayTopicThreads.delete(String(topicInfo.topicId));
+  logBackend("inbox_topic_deleted", {
+    reason,
+    userId: String(userId),
+    topicId: topicInfo.topicId ?? null,
   });
   saveRelayState();
 }
@@ -688,7 +724,7 @@ async function sendPhotoToForum(topicId, base64Image, caption) {
   });
   const data = await res.json();
   if (!data.ok) {
-    throw new Error(`Telegram API error (sendPhotoToForum): ${data.description || "unknown"}`);
+    throw new TelegramApiError("sendPhotoToForum", data);
   }
   return data.result;
 }
@@ -709,9 +745,29 @@ async function sendVideoToForum(topicId, base64Video, caption) {
   });
   const data = await res.json();
   if (!data.ok) {
-    throw new Error(`Telegram API error (sendVideoToForum): ${data.description || "unknown"}`);
+    throw new TelegramApiError("sendVideoToForum", data);
   }
   return data.result;
+}
+
+async function sendZaloRelayToTelegramTopic(message, destinationTopicInfo, caption) {
+  let sentMessage = null;
+  const attachments = message.data?.attachments;
+
+  if (attachments && Array.isArray(attachments) && attachments.length > 0) {
+    for (const att of attachments) {
+      if (att.type === "image" && att.data?.base64) {
+        sentMessage = await sendPhotoToForum(destinationTopicInfo.topicId, att.data.base64, caption);
+      } else if (att.type === "video" && att.data?.base64) {
+        sentMessage = await sendVideoToForum(destinationTopicInfo.topicId, att.data.base64, caption);
+      } else {
+        sentMessage = await sendForumMessage(destinationTopicInfo.topicId, `[File] ${caption}`);
+      }
+    }
+    return sentMessage;
+  }
+
+  return sendForumMessage(destinationTopicInfo.topicId, caption);
 }
 
 async function ensureRelayBridge(session, userId, chatId) {
@@ -730,7 +786,8 @@ async function ensureRelayBridge(session, userId, chatId) {
       const threadKey = threadKeyForZaloMessage(userId, message);
       const boundTopicInfo = getRelayTopicInfo(threadKey);
       if (boundTopicInfo) refreshRelayTopicMetadata(threadKey, message, userId);
-      const destinationTopicInfo = boundTopicInfo || (await ensureInboxTopic(session, userId));
+      let destinationTopicInfo = boundTopicInfo || (await ensureInboxTopic(session, userId));
+      let pendingBind = !boundTopicInfo;
       logBackend("zalo_message_relay_start", {
         userId: String(userId),
         threadKey,
@@ -742,30 +799,45 @@ async function ensureRelayBridge(session, userId, chatId) {
         destinationTopicId: destinationTopicInfo.topicId,
         hasAttachments: Array.isArray(message.data?.attachments) && message.data.attachments.length > 0,
       });
-      // Ưu tiên gửi media nếu có
       let sentMessage = null;
-      const caption = formatZaloRelayMessage(message, { pendingBind: !boundTopicInfo });
-      if (message.data?.attachments && Array.isArray(message.data.attachments) && message.data.attachments.length > 0) {
-        for (const att of message.data.attachments) {
-          if (att.type === "image" && att.data?.base64) {
-            // Gửi ảnh vào đúng topic
-            sentMessage = await sendPhotoToForum(destinationTopicInfo.topicId, att.data.base64, caption);
-          } else if (att.type === "video" && att.data?.base64) {
-            // Gửi video vào đúng topic
-            sentMessage = await sendVideoToForum(destinationTopicInfo.topicId, att.data.base64, caption);
-          } else {
-            // Các loại file khác
-            sentMessage = await sendForumMessage(destinationTopicInfo.topicId, `[File] ${caption}`);
-          }
-        }
-      } else {
-        sentMessage = await sendForumMessage(
-          destinationTopicInfo.topicId,
-          caption
+      try {
+        sentMessage = await sendZaloRelayToTelegramTopic(
+          message,
+          destinationTopicInfo,
+          formatZaloRelayMessage(message, { pendingBind })
         );
+      } catch (sendError) {
+        if (!isTelegramMessageThreadNotFound(sendError)) throw sendError;
+
+        logBackendError("zalo_relay_stale_topic_detected", sendError, {
+          userId: String(userId),
+          threadKey,
+          staleTopicId: destinationTopicInfo.topicId,
+          wasBoundTopic: !!boundTopicInfo,
+        });
+
+        if (boundTopicInfo) {
+          deleteRelayTopicInfo(threadKey, "telegram_message_thread_not_found");
+        } else {
+          deleteInboxTopicInfo(userId, "telegram_message_thread_not_found");
+        }
+
+        destinationTopicInfo = await ensureInboxTopic(session, userId);
+        pendingBind = true;
+        sentMessage = await sendZaloRelayToTelegramTopic(
+          message,
+          destinationTopicInfo,
+          formatZaloRelayMessage(message, { pendingBind: true })
+        );
+        logBackend("zalo_relay_fallback_to_inbox", {
+          userId: String(userId),
+          threadKey,
+          destinationTopicId: destinationTopicInfo.topicId,
+          sentTelegramMessageId: sentMessage?.message_id || null,
+        });
       }
 
-      if (!boundTopicInfo && sentMessage?.message_id) {
+      if (pendingBind && sentMessage?.message_id) {
         setRelayMessageIndex(sentMessage.message_id, {
           userId,
           threadKey,
@@ -780,7 +852,7 @@ async function ensureRelayBridge(session, userId, chatId) {
         threadKey,
         sentTelegramMessageId: sentMessage?.message_id || null,
         destinationTopicId: destinationTopicInfo.topicId,
-        indexedForBind: !boundTopicInfo && !!sentMessage?.message_id,
+        indexedForBind: pendingBind && !!sentMessage?.message_id,
       });
     } catch (error) {
       logBackendError("zalo_message_relay_failed", error, { userId: String(userId) });

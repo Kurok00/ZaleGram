@@ -60,6 +60,32 @@ let relayStateBackupTimer = null;
 let relayStateBackupInProgress = false;
 let relayStateBackupQueued = false;
 
+function logBackend(event, details = {}) {
+  const payload = {
+    event,
+    ts: new Date().toISOString(),
+    ...details,
+  };
+  console.log(`[ZaleGram] ${JSON.stringify(payload)}`);
+}
+
+function logBackendError(event, error, details = {}) {
+  logBackend(event, {
+    ...details,
+    error: String(error?.message || error),
+    stack: error?.stack || null,
+  });
+}
+
+function relayStateCounts() {
+  return {
+    inboxes: relayInboxTopics.size,
+    threads: relayThreadTopics.size,
+    topicMappings: relayTopicThreads.size,
+    messageIndexes: relayMessageIndex.size,
+  };
+}
+
 function applyRelayState(parsed) {
   try {
     const inboxes = parsed?.inboxes || {};
@@ -111,9 +137,10 @@ function applyRelayState(parsed) {
       });
     }
 
+    logBackend("relay_state_applied", relayStateCounts());
     return true;
   } catch (error) {
-    console.error("Failed to apply relay state:", error);
+    logBackendError("relay_state_apply_failed", error);
     return false;
   }
 }
@@ -143,15 +170,18 @@ function loadRelayStateFromDisk() {
 
   try {
     const parsed = JSON.parse(fs.readFileSync(RELAY_STATE_PATH, "utf8"));
-    return applyRelayState(parsed);
+    const applied = applyRelayState(parsed);
+    logBackend("relay_state_load_disk", { applied, path: RELAY_STATE_PATH });
+    return applied;
   } catch (error) {
-    console.error("Failed to load relay state from disk:", error);
+    logBackendError("relay_state_load_disk_failed", error, { path: RELAY_STATE_PATH });
     return false;
   }
 }
 
 function saveRelayState() {
   fs.writeFileSync(RELAY_STATE_PATH, JSON.stringify(serializeRelayState(), null, 2), "utf8");
+  logBackend("relay_state_saved_disk", relayStateCounts());
   scheduleRelayStateBackup();
 }
 
@@ -206,13 +236,23 @@ function setRelayTopicInfo(threadKey, topicInfo) {
     userId: String(topicInfo.userId || ""),
     threadKey,
   });
+  logBackend("relay_topic_set", {
+    threadKey,
+    topicId: topicInfo.topicId,
+    userId: topicInfo.userId ?? null,
+    threadType: topicInfo.threadType ?? null,
+    threadId: topicInfo.threadId ?? null,
+  });
   saveRelayState();
 }
 
 function getTopicMapping(topicId) {
   const key = String(topicId);
   const existing = relayTopicThreads.get(key);
-  if (existing) return existing;
+  if (existing) {
+    logBackend("topic_mapping_hit", { topicId: key, source: "direct", mapping: existing });
+    return existing;
+  }
 
   for (const [userId, info] of relayInboxTopics.entries()) {
     if (String(info?.topicId) !== key) continue;
@@ -221,6 +261,7 @@ function getTopicMapping(topicId) {
       userId: String(userId),
     };
     relayTopicThreads.set(key, mapping);
+    logBackend("topic_mapping_rebuilt", { topicId: key, source: "inbox", mapping });
     return mapping;
   }
 
@@ -232,9 +273,11 @@ function getTopicMapping(topicId) {
       threadKey,
     };
     relayTopicThreads.set(key, mapping);
+    logBackend("topic_mapping_rebuilt", { topicId: key, source: "thread", mapping });
     return mapping;
   }
 
+  logBackend("topic_mapping_miss", { topicId: key, ...relayStateCounts() });
   return null;
 }
 
@@ -244,11 +287,25 @@ function setInboxTopicInfo(userId, topicInfo) {
     kind: "inbox",
     userId: String(userId),
   });
+  logBackend("inbox_topic_set", {
+    userId: String(userId),
+    topicId: topicInfo.topicId,
+    topicName: topicInfo.topicName || null,
+  });
   saveRelayState();
 }
 
 function setRelayMessageIndex(messageId, info) {
   relayMessageIndex.set(String(messageId), info);
+  logBackend("relay_message_index_set", {
+    messageId: String(messageId),
+    userId: info.userId ?? null,
+    threadKey: info.threadKey,
+    threadType: info.threadType ?? null,
+    threadId: info.threadId ?? null,
+    senderId: info.senderId ?? null,
+    senderName: info.senderName || null,
+  });
   saveRelayState();
 }
 
@@ -268,12 +325,26 @@ function refreshRelayTopicMetadata(threadKey, message, userId) {
     nextInfo.threadType !== topicInfo.threadType ||
     nextInfo.threadId !== topicInfo.threadId
   ) {
+    logBackend("relay_topic_metadata_refresh", {
+      threadKey,
+      before: {
+        userId: topicInfo.userId ?? null,
+        threadType: topicInfo.threadType ?? null,
+        threadId: topicInfo.threadId ?? null,
+      },
+      after: {
+        userId: nextInfo.userId ?? null,
+        threadType: nextInfo.threadType ?? null,
+        threadId: nextInfo.threadId ?? null,
+      },
+    });
     setRelayTopicInfo(threadKey, nextInfo);
   }
 }
 
 function deleteRelayMessageIndex(messageId) {
   relayMessageIndex.delete(String(messageId));
+  logBackend("relay_message_index_deleted", { messageId: String(messageId) });
   saveRelayState();
 }
 
@@ -401,10 +472,11 @@ async function sendDocument(chatId, buffer, fileName, extra = {}) {
 function scheduleRelayStateBackup() {
   if (!FORUM_CHAT_ID) return;
   if (relayStateBackupTimer) clearTimeout(relayStateBackupTimer);
+  logBackend("relay_state_backup_scheduled");
   relayStateBackupTimer = setTimeout(() => {
     relayStateBackupTimer = null;
     backupRelayStateToTelegram().catch((error) => {
-      console.error("Failed to backup relay state to Telegram:", error);
+      logBackendError("relay_state_backup_failed", error);
     });
   }, 1000);
 }
@@ -429,6 +501,12 @@ async function backupRelayStateToTelegram() {
     }
 
     const sent = await sendDocument(FORUM_CHAT_ID, payload, RELAY_STATE_BACKUP_FILE_NAME, extra);
+    logBackend("relay_state_backup_sent", {
+      messageId: sent?.message_id || null,
+      backupTopicId: TELEGRAM_STATE_BACKUP_TOPIC_ID || null,
+      bytes: payload.byteLength,
+      ...relayStateCounts(),
+    });
     if (sent?.message_id) {
       try {
         await tg("pinChatMessage", {
@@ -436,8 +514,9 @@ async function backupRelayStateToTelegram() {
           message_id: sent.message_id,
           disable_notification: true,
         });
+        logBackend("relay_state_backup_pinned", { messageId: sent.message_id });
       } catch (error) {
-        console.error("Failed to pin relay state backup:", error);
+        logBackendError("relay_state_backup_pin_failed", error, { messageId: sent.message_id });
       }
     }
     return sent;
@@ -482,7 +561,12 @@ async function restoreRelayStateFromTelegramBackup() {
   if (!applyRelayState(parsed)) return false;
 
   fs.writeFileSync(RELAY_STATE_PATH, JSON.stringify(serializeRelayState(), null, 2), "utf8");
-  console.log(`Restored relay state from pinned Telegram backup message ${pinned.message_id}.`);
+  logBackend("relay_state_restored_from_telegram", {
+    messageId: pinned.message_id,
+    fileName: document.file_name || null,
+    bytes: buffer.byteLength,
+    ...relayStateCounts(),
+  });
   return true;
 }
 
@@ -495,12 +579,12 @@ async function initializeRelayState() {
   try {
     const restored = await restoreRelayStateFromTelegramBackup();
     if (!restored) {
-      console.log("No local relay state or pinned Telegram relay-state backup found.");
+      logBackend("relay_state_restore_not_found", { forumChatId: FORUM_CHAT_ID });
     } else {
       scheduleRelayStateBackup();
     }
   } catch (error) {
-    console.error("Failed to restore relay state from Telegram:", error);
+    logBackendError("relay_state_restore_failed", error);
   }
 }
 
@@ -623,6 +707,17 @@ async function ensureRelayBridge(session, userId, chatId) {
       const boundTopicInfo = getRelayTopicInfo(threadKey);
       if (boundTopicInfo) refreshRelayTopicMetadata(threadKey, message, userId);
       const destinationTopicInfo = boundTopicInfo || (await ensureInboxTopic(session, userId));
+      logBackend("zalo_message_relay_start", {
+        userId: String(userId),
+        threadKey,
+        threadType: message.type ?? null,
+        threadId: message.threadId ?? null,
+        senderId: message.data?.uidFrom || null,
+        senderName: message.data?.dName || null,
+        bound: !!boundTopicInfo,
+        destinationTopicId: destinationTopicInfo.topicId,
+        hasAttachments: Array.isArray(message.data?.attachments) && message.data.attachments.length > 0,
+      });
       // Ưu tiên gửi media nếu có
       let sentMessage = null;
       const caption = formatZaloRelayMessage(message, { pendingBind: !boundTopicInfo });
@@ -656,13 +751,20 @@ async function ensureRelayBridge(session, userId, chatId) {
           senderName: message.data?.dName || null,
         });
       }
+      logBackend("zalo_message_relay_done", {
+        userId: String(userId),
+        threadKey,
+        sentTelegramMessageId: sentMessage?.message_id || null,
+        destinationTopicId: destinationTopicInfo.topicId,
+        indexedForBind: !boundTopicInfo && !!sentMessage?.message_id,
+      });
     } catch (error) {
-      console.error("Relay failed:", error);
+      logBackendError("zalo_message_relay_failed", error, { userId: String(userId) });
     }
   });
 
   session.api.listener.on("error", (error) => {
-    console.error("Zalo listener error:", error);
+    logBackendError("zalo_listener_error", error, { userId: String(userId) });
   });
 
   session.api.listener.start({ retryOnClose: true });
@@ -869,27 +971,77 @@ function handleDebugState(chatId) {
 
 function topicInfoForReply(message) {
   const replyMessageId = message?.reply_to_message?.message_id;
-  if (!replyMessageId) return null;
-  return relayMessageIndex.get(String(replyMessageId)) || null;
+  if (!replyMessageId) {
+    logBackend("bind_reply_lookup_skipped", {
+      messageId: message?.message_id || null,
+      reason: "no_reply_to_message",
+    });
+    return null;
+  }
+
+  const replyInfo = relayMessageIndex.get(String(replyMessageId)) || null;
+  logBackend("bind_reply_lookup", {
+    messageId: message?.message_id || null,
+    replyMessageId: String(replyMessageId),
+    found: !!replyInfo,
+    replyInfo: replyInfo
+      ? {
+          userId: replyInfo.userId ?? null,
+          threadKey: replyInfo.threadKey,
+          threadType: replyInfo.threadType ?? null,
+          threadId: replyInfo.threadId ?? null,
+          senderId: replyInfo.senderId ?? null,
+          senderName: replyInfo.senderName || null,
+        }
+      : null,
+    indexedMessageIds: Array.from(relayMessageIndex.keys()).slice(-20),
+  });
+  return replyInfo;
 }
 
 async function handleForumBindCommand(message, topicMapping, topicInfo) {
   const customTopicName = parseBindCommand(message?.text || "");
+  logBackend("bind_command_received", {
+    chatId: message?.chat?.id || null,
+    topicId: message?.message_thread_id || null,
+    messageId: message?.message_id || null,
+    replyMessageId: message?.reply_to_message?.message_id || null,
+    topicMapping,
+    topicInfo,
+    customTopicName,
+    ...relayStateCounts(),
+  });
   const replyInfo = topicInfoForReply(message);
 
   if (!replyInfo) {
+    logBackend("bind_command_failed", {
+      reason: "missing_reply_index",
+      messageId: message?.message_id || null,
+      replyMessageId: message?.reply_to_message?.message_id || null,
+    });
     await sendForumContextMessage(topicInfo, "Hãy reply /bind vào đúng tin nhắn Zalo đã được chuyển vào Inbox topic.");
     return;
   }
 
   const existing = getRelayTopicInfo(replyInfo.threadKey);
   if (existing) {
+    logBackend("bind_command_existing_topic", {
+      threadKey: replyInfo.threadKey,
+      existingTopicId: existing.topicId,
+      existingThreadType: existing.threadType ?? null,
+      existingThreadId: existing.threadId ?? null,
+    });
     await sendForumMessage(existing.topicId, "Người gửi này đã được bind vào topic riêng rồi.");
     return;
   }
 
   const session = getSessionByUserId(replyInfo.userId);
   if (!session) {
+    logBackend("bind_command_failed", {
+      reason: "missing_session",
+      userId: replyInfo.userId ?? null,
+      threadKey: replyInfo.threadKey,
+    });
     await sendForumContextMessage(topicInfo, "Không tìm thấy session Zalo tương ứng để bind.");
     return;
   }
@@ -899,6 +1051,14 @@ async function handleForumBindCommand(message, topicMapping, topicInfo) {
   const createdTopic = await tg("createForumTopic", {
     chat_id: FORUM_CHAT_ID,
     name: sourceName,
+  });
+  logBackend("bind_topic_created", {
+    sourceName,
+    topicId: createdTopic.message_thread_id,
+    threadKey: replyInfo.threadKey,
+    userId: replyInfo.userId ?? null,
+    threadType: replyInfo.threadType ?? null,
+    threadId: replyInfo.threadId ?? null,
   });
 
   const newTopicInfo = {
@@ -914,7 +1074,7 @@ async function handleForumBindCommand(message, topicMapping, topicInfo) {
   try {
     await backupRelayStateToTelegram();
   } catch (error) {
-    console.error("Failed to immediately backup relay state after bind:", error);
+    logBackendError("bind_immediate_backup_failed", error, { threadKey: replyInfo.threadKey });
   }
 
   await sendForumMessage(newTopicInfo.topicId, `Đã bind topic riêng cho người gửi này. Từ giờ tin nhắn tiếp theo sẽ đi thẳng vào topic này.`);
@@ -941,6 +1101,16 @@ async function handleTelegramForumMessage(message) {
   if (!FORUM_CHAT_ID || chatId !== FORUM_CHAT_ID) return;
   if (message?.from?.is_bot) return;
 
+  logBackend("telegram_forum_message_received", {
+    chatId,
+    topicId,
+    messageId: message?.message_id || null,
+    replyMessageId: message?.reply_to_message?.message_id || null,
+    textPrefix: text.slice(0, 32),
+    hasText: !!text,
+    hasMedia: !!(message.photo || message.video || message.document),
+  });
+
   let topicMapping = getTopicMapping(topicId);
   if (!topicMapping) {
     try {
@@ -952,6 +1122,11 @@ async function handleTelegramForumMessage(message) {
   }
 
   if (!topicMapping) {
+    logBackend("telegram_forum_message_unmapped_topic", {
+      topicId,
+      messageId: message?.message_id || null,
+      ...relayStateCounts(),
+    });
     await sendForumMessage(topicId, "Topic này chưa được liên kết với luồng relay nào.");
     return;
   }
@@ -978,15 +1153,38 @@ async function handleTelegramForumMessage(message) {
 
   const topicInfo = getRelayTopicInfo(topicMapping.threadKey);
   if (!topicInfo) {
+    logBackend("telegram_to_zalo_missing_topic_info", {
+      topicId,
+      topicMapping,
+      ...relayStateCounts(),
+    });
     await sendForumMessage(topicId, "Topic này thiếu metadata liên kết Zalo. Hãy bind lại từ Inbox topic.");
     return;
   }
 
   const session = getSessionByUserId(topicInfo?.userId);
   if (!session) {
+    logBackend("telegram_to_zalo_missing_session", {
+      topicId,
+      threadKey: topicMapping.threadKey,
+      userId: topicInfo?.userId ?? null,
+      threadType: topicInfo?.threadType ?? null,
+      threadId: topicInfo?.threadId ?? null,
+    });
     await sendForumMessage(topicId, "Chưa có phiên Zalo nào đang hoạt động.");
     return;
   }
+
+  logBackend("telegram_to_zalo_ready", {
+    topicId,
+    messageId: message?.message_id || null,
+    threadKey: topicMapping.threadKey,
+    userId: topicInfo?.userId ?? null,
+    threadType: topicInfo?.threadType ?? null,
+    threadId: topicInfo?.threadId ?? null,
+    hasMedia: !!(message.photo || message.video || message.document),
+    textLength: text.length,
+  });
 
   // Hàm tải file từ Telegram và lưu vào thư mục tạm, trả về đường dẫn vật lý
   async function downloadTelegramFile(fileObj, originalNameFallback) {
@@ -1039,9 +1237,22 @@ async function handleTelegramForumMessage(message) {
           topicInfo.threadId,
           topicInfo.threadType
         );
+        logBackend("telegram_media_sent_to_zalo", {
+          topicId,
+          messageId: message?.message_id || null,
+          threadKey: topicMapping.threadKey,
+          threadType: topicInfo.threadType ?? null,
+          threadId: topicInfo.threadId ?? null,
+        });
       }
     } catch (err) {
-      console.error('Forward media to Zalo failed:', err);
+      logBackendError("telegram_media_send_to_zalo_failed", err, {
+        topicId,
+        messageId: message?.message_id || null,
+        threadKey: topicMapping.threadKey,
+        threadType: topicInfo.threadType ?? null,
+        threadId: topicInfo.threadId ?? null,
+      });
       await sendForumMessage(topicId, 'Không thể gửi file đến Zalo: ' + String(err?.message || err));
     } finally {
       // Xoá file tạm sau khi gửi xong (hoặc lỗi)
@@ -1054,7 +1265,26 @@ async function handleTelegramForumMessage(message) {
 
   // Nếu không có media, gửi text bình thường
   if (text) {
-    await session.api.sendMessage({ msg: text }, topicInfo.threadId, topicInfo.threadType);
+    try {
+      await session.api.sendMessage({ msg: text }, topicInfo.threadId, topicInfo.threadType);
+      logBackend("telegram_text_sent_to_zalo", {
+        topicId,
+        messageId: message?.message_id || null,
+        threadKey: topicMapping.threadKey,
+        threadType: topicInfo.threadType ?? null,
+        threadId: topicInfo.threadId ?? null,
+        textLength: text.length,
+      });
+    } catch (err) {
+      logBackendError("telegram_text_send_to_zalo_failed", err, {
+        topicId,
+        messageId: message?.message_id || null,
+        threadKey: topicMapping.threadKey,
+        threadType: topicInfo.threadType ?? null,
+        threadId: topicInfo.threadId ?? null,
+      });
+      await sendForumMessage(topicId, 'Không thể gửi tin nhắn đến Zalo: ' + String(err?.message || err));
+    }
   }
 }
 
@@ -1063,6 +1293,18 @@ async function handleTelegramMessage(message) {
   const chatId = message?.chat?.id;
   const userId = message?.from?.id;
   if (!chatId || !userId) return;
+
+  logBackend("telegram_message_received", {
+    chatId,
+    userId,
+    messageId: message?.message_id || null,
+    topicId: message?.message_thread_id || null,
+    replyMessageId: message?.reply_to_message?.message_id || null,
+    isForumChat: !!(FORUM_CHAT_ID && chatId === FORUM_CHAT_ID),
+    textPrefix: text.slice(0, 32),
+    hasText: !!text,
+    hasMedia: !!(message.photo || message.video || message.document),
+  });
 
   if (text === "/debug_state") {
     handleDebugState(chatId);
@@ -1075,6 +1317,11 @@ async function handleTelegramMessage(message) {
     }
 
     if (text.startsWith("/bind")) {
+      logBackend("bind_command_general_topic_route", {
+        chatId,
+        messageId: message?.message_id || null,
+        replyMessageId: message?.reply_to_message?.message_id || null,
+      });
       return handleForumBindCommand(
         message,
         { kind: "inbox", userId: String(userId) },

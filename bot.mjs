@@ -939,11 +939,24 @@ async function handleStart(chatId) {
   );
 }
 
+// Lock chống duplicate login cross-process: lưu timestamp bắt đầu login
+// Nếu 2 process cùng chạy, process sau sẽ thấy QR đã được gửi gần đây và bỏ qua
+const loginStartedAt = new Map();
+const LOGIN_DEDUP_WINDOW_MS = 60_000; // 60 giây
+
 async function handleLogin(userId, chatId) {
   if (loginInProgress.has(userId)) {
     await sendMessage(chatId, "Bạn đang có phiên /login chạy dở. Vui lòng đợi hoàn tất.");
     return;
   }
+
+  // Chống duplicate cross-process: nếu login vừa được bắt đầu < 60s trước thì bỏ qua
+  const lastStart = loginStartedAt.get(userId);
+  if (lastStart && Date.now() - lastStart < LOGIN_DEDUP_WINDOW_MS) {
+    await sendMessage(chatId, "Bạn đang có phiên /login chạy dở. Vui lòng đợi hoàn tất.");
+    return;
+  }
+  loginStartedAt.set(userId, Date.now());
 
   loginInProgress.add(userId);
 
@@ -1009,6 +1022,7 @@ async function handleLogin(userId, chatId) {
     await sendMessage(chatId, "Đăng nhập thất bại. Vui lòng chạy /login để thử lại.");
   } finally {
     loginInProgress.delete(userId);
+    loginStartedAt.delete(userId);
   }
 }
 
@@ -1471,7 +1485,18 @@ async function handleTelegramMessage(message) {
 }
 
 async function run() {
+  // Bỏ qua các update cũ khi khởi động để tránh xử lý lại lệnh từ lần deploy trước
   let offset = 0;
+  try {
+    const bootstrapUpdates = await tg("getUpdates", { offset: -1, timeout: 0 });
+    if (bootstrapUpdates.length > 0) {
+      offset = bootstrapUpdates[bootstrapUpdates.length - 1].update_id + 1;
+      logBackend("run_bootstrap_offset", { offset, skipped: bootstrapUpdates.length });
+    }
+  } catch (err) {
+    logBackendError("run_bootstrap_offset_failed", err);
+  }
+
   let lastConflictLogAt = 0;
   // eslint-disable-next-line no-constant-condition
   while (true) {
@@ -1517,7 +1542,3 @@ initializeRelayState().then(run).catch((err) => {
   console.error(err);
   process.exit(1);
 });
-
-// Giữ cho Render Web Service không restart vì thiếu port
-import http from "node:http";
-http.createServer((_, res) => res.end("OK")).listen(process.env.PORT || 3000);

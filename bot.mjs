@@ -640,6 +640,22 @@ async function handleTelegramMessage(message) {
   if (text.startsWith("/status")) return handleStatus(userId, chatId);
   if (text.startsWith("/logout")) return handleLogout(userId, chatId);
 
+  // Lệnh quản lý backend server
+  if (text.startsWith("/health")) {
+    await sendMessage(chatId, "✅ Bot is running!");
+    return;
+  }
+  if (text.startsWith("/info")) {
+    const uptime = process.uptime();
+    await sendMessage(chatId, `Bot version: 1.0.0\nUptime: ${Math.floor(uptime)}s`);
+    return;
+  }
+  if (text.startsWith("/restart")) {
+    await sendMessage(chatId, "♻️ Restarting bot...");
+    process.exit(0); // Render sẽ tự restart lại bot
+    return;
+  }
+
   if (text) {
     const session = sessions.get(userId);
     if (session && FORUM_CHAT_ID) {

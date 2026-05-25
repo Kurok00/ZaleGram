@@ -209,6 +209,35 @@ function setRelayTopicInfo(threadKey, topicInfo) {
   saveRelayState();
 }
 
+function getTopicMapping(topicId) {
+  const key = String(topicId);
+  const existing = relayTopicThreads.get(key);
+  if (existing) return existing;
+
+  for (const [userId, info] of relayInboxTopics.entries()) {
+    if (String(info?.topicId) !== key) continue;
+    const mapping = {
+      kind: "inbox",
+      userId: String(userId),
+    };
+    relayTopicThreads.set(key, mapping);
+    return mapping;
+  }
+
+  for (const [threadKey, info] of relayThreadTopics.entries()) {
+    if (String(info?.topicId) !== key) continue;
+    const mapping = {
+      kind: "thread",
+      userId: String(info.userId || ""),
+      threadKey,
+    };
+    relayTopicThreads.set(key, mapping);
+    return mapping;
+  }
+
+  return null;
+}
+
 function setInboxTopicInfo(userId, topicInfo) {
   relayInboxTopics.set(String(userId), topicInfo);
   relayTopicThreads.set(String(topicInfo.topicId), {
@@ -849,6 +878,11 @@ async function handleForumBindCommand(message, topicMapping, topicInfo) {
 
   setRelayTopicInfo(replyInfo.threadKey, newTopicInfo);
   deleteRelayMessageIndex(message.reply_to_message.message_id);
+  try {
+    await backupRelayStateToTelegram();
+  } catch (error) {
+    console.error("Failed to immediately backup relay state after bind:", error);
+  }
 
   await sendForumMessage(newTopicInfo.topicId, `Đã bind topic riêng cho người gửi này. Từ giờ tin nhắn tiếp theo sẽ đi thẳng vào topic này.`);
   await sendForumMessage(topicInfo.topicId, `Đã bind thành công sang topic ${newTopicInfo.topicId}. Topic Inbox này sẽ được xoá để tránh rối.`);
@@ -874,7 +908,16 @@ async function handleTelegramForumMessage(message) {
   if (!FORUM_CHAT_ID || chatId !== FORUM_CHAT_ID) return;
   if (message?.from?.is_bot) return;
 
-  const topicMapping = relayTopicThreads.get(String(topicId));
+  let topicMapping = getTopicMapping(topicId);
+  if (!topicMapping) {
+    try {
+      const restored = await restoreRelayStateFromTelegramBackup();
+      if (restored) topicMapping = getTopicMapping(topicId);
+    } catch (error) {
+      console.error("Failed to refresh relay state for unknown topic:", error);
+    }
+  }
+
   if (!topicMapping) {
     await sendForumMessage(topicId, "Topic này chưa được liên kết với luồng relay nào.");
     return;

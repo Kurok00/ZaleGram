@@ -249,13 +249,19 @@ function describeZaloContent(content) {
 }
 
 function formatZaloRelayMessage(message, { pendingBind = false } = {}) {
+  const isGroup = message.type === ThreadType.Group;
   const sender = message.data.dName || message.data.uidFrom || "Zalo";
-  const senderId = message.data.uidFrom || "unknown";
-  const scope = message.type === ThreadType.Group ? "Nhóm" : "Zalo";
   const body = describeZaloContent(message.data.content);
-  const parts = [`${scope} · ${sender}`, `ID: ${senderId}`, body];
-  if (pendingBind) parts.push(REPLAY_BIND_HINT);
-  return parts.join("\n");
+  let text = "";
+  if (isGroup) {
+    // In đậm tên người gửi, sau đó là nội dung
+    text = `*${sender}*: ${body}`;
+  } else {
+    // Cá nhân chỉ gửi nội dung
+    text = body;
+  }
+  if (pendingBind) text += `\n${REPLAY_BIND_HINT}`;
+  return text;
 }
 
 async function tg(method, body) {
@@ -320,10 +326,31 @@ async function ensureRelayBridge(session, userId, chatId) {
       const threadKey = threadKeyForZaloMessage(userId, message);
       const boundTopicInfo = getRelayTopicInfo(threadKey);
       const destinationTopicInfo = boundTopicInfo || (await ensureInboxTopic(session, userId));
-      const sentMessage = await sendForumMessage(
-        destinationTopicInfo.topicId,
-        formatZaloRelayMessage(message, { pendingBind: !boundTopicInfo })
-      );
+      // Ưu tiên gửi media nếu có
+      let sentMessage = null;
+      if (message.data?.attachments && Array.isArray(message.data.attachments) && message.data.attachments.length > 0) {
+        for (const att of message.data.attachments) {
+          if (att.type === "image" && att.data?.base64) {
+            // Gửi ảnh
+            await sendPhoto(FORUM_CHAT_ID, att.data.base64, formatZaloRelayMessage(message, { pendingBind: !boundTopicInfo }));
+          } else if (att.type === "video" && att.data?.base64) {
+            // Gửi video (cần bổ sung hàm sendVideo)
+            if (typeof sendVideo === "function") {
+              await sendVideo(FORUM_CHAT_ID, att.data.base64, formatZaloRelayMessage(message, { pendingBind: !boundTopicInfo }));
+            } else {
+              await sendForumMessage(destinationTopicInfo.topicId, `[Video] ${formatZaloRelayMessage(message, { pendingBind: !boundTopicInfo })}`);
+            }
+          } else {
+            // Các loại file khác
+            await sendForumMessage(destinationTopicInfo.topicId, `[File] ${formatZaloRelayMessage(message, { pendingBind: !boundTopicInfo })}`);
+          }
+        }
+      } else {
+        sentMessage = await sendForumMessage(
+          destinationTopicInfo.topicId,
+          formatZaloRelayMessage(message, { pendingBind: !boundTopicInfo })
+        );
+      }
 
       if (!boundTopicInfo && sentMessage?.message_id) {
         setRelayMessageIndex(sentMessage.message_id, {
@@ -335,6 +362,24 @@ async function ensureRelayBridge(session, userId, chatId) {
           senderName: message.data?.dName || null,
         });
       }
+    // Gửi video sang Telegram (base64, caption)
+    async function sendVideo(chatId, base64Video, caption) {
+      const cleanedBase64 = String(base64Video || "").replace(/^data:video\/mp4;base64,/, "");
+      const form = new FormData();
+      form.append("chat_id", String(chatId));
+      if (caption) form.append("caption", caption);
+      form.append("video", new Blob([Buffer.from(cleanedBase64, "base64")], { type: "video/mp4" }), "video.mp4");
+
+      const res = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendVideo`, {
+        method: "POST",
+        body: form,
+      });
+      const data = await res.json();
+      if (!data.ok) {
+        throw new Error(`Telegram API error (sendVideo): ${data.description || "unknown"}`);
+      }
+      return data.result;
+    }
     } catch (error) {
       console.error("Relay failed:", error);
     }
@@ -364,7 +409,12 @@ async function ensureSession(userId, chatId) {
   }
 
   const credentials = loadCredentials(userId);
-  if (!credentials) return null;
+  if (!credentials) {
+    if (chatId) {
+      await sendMessage(chatId, "⚠️ Bạn chưa đăng nhập Zalo. Dùng /login để đăng nhập bằng QR.");
+    }
+    return null;
+  }
 
   try {
     const zalo = new Zalo();
@@ -383,6 +433,9 @@ async function ensureSession(userId, chatId) {
     return session;
   } catch {
     deleteCredentials(userId);
+    if (chatId) {
+      await sendMessage(chatId, "⚠️ Phiên Zalo đã hết hạn hoặc mất kết nối. Dùng /login để đăng nhập lại.");
+    }
     return null;
   }
 }
@@ -569,7 +622,19 @@ async function handleForumBindCommand(message, topicMapping, topicInfo) {
   deleteRelayMessageIndex(message.reply_to_message.message_id);
 
   await sendForumMessage(newTopicInfo.topicId, `Đã bind topic riêng cho người gửi này. Từ giờ tin nhắn tiếp theo sẽ đi thẳng vào topic này.`);
-  await sendForumMessage(topicInfo.topicId, `Đã bind thành công sang topic ${newTopicInfo.topicId}.`);
+  await sendForumMessage(topicInfo.topicId, `Đã bind thành công sang topic ${newTopicInfo.topicId}. Topic Inbox này sẽ được xoá để tránh rối.`);
+
+  // Xoá topic Inbox cũ trên Telegram (nếu là topic Inbox)
+  if (topicMapping.kind === "inbox" && topicInfo.topicId) {
+    try {
+      await tg("deleteForumTopic", {
+        chat_id: FORUM_CHAT_ID,
+        message_thread_id: topicInfo.topicId,
+      });
+    } catch (err) {
+      console.error("Không thể xoá topic Inbox:", err);
+    }
+  }
 }
 
 async function handleTelegramForumMessage(message) {

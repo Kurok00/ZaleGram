@@ -1517,3 +1517,7 @@ initializeRelayState().then(run).catch((err) => {
   console.error(err);
   process.exit(1);
 });
+
+// Giữ cho Render Web Service không restart vì thiếu port
+import http from "node:http";
+http.createServer((_, res) => res.end("OK")).listen(process.env.PORT || 3000);

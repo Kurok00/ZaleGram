@@ -59,6 +59,8 @@ const relayMessageIndex = new Map();
 let relayStateBackupTimer = null;
 let relayStateBackupInProgress = false;
 let relayStateBackupQueued = false;
+const POLLING_CONFLICT_BACKOFF_MS = Number(process.env.POLLING_CONFLICT_BACKOFF_MS || 30_000);
+const POLLING_CONFLICT_LOG_INTERVAL_MS = Number(process.env.POLLING_CONFLICT_LOG_INTERVAL_MS || 60_000);
 
 function logBackend(event, details = {}) {
   const payload = {
@@ -84,6 +86,28 @@ function relayStateCounts() {
     topicMappings: relayTopicThreads.size,
     messageIndexes: relayMessageIndex.size,
   };
+}
+
+class TelegramApiError extends Error {
+  constructor(method, data) {
+    super(`Telegram API error (${method}): ${data?.description || "unknown"}`);
+    this.name = "TelegramApiError";
+    this.method = method;
+    this.errorCode = data?.error_code || null;
+    this.description = data?.description || null;
+  }
+}
+
+function isTelegramPollingConflict(error) {
+  return (
+    error instanceof TelegramApiError &&
+    error.method === "getUpdates" &&
+    error.errorCode === 409
+  );
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function applyRelayState(parsed) {
@@ -418,7 +442,7 @@ async function tg(method, body) {
   });
   const data = await res.json();
   if (!data.ok) {
-    throw new Error(`Telegram API error (${method}): ${data.description || "unknown"}`);
+    throw new TelegramApiError(method, data);
   }
   return data.result;
 }
@@ -1357,6 +1381,7 @@ async function handleTelegramMessage(message) {
 
 async function run() {
   let offset = 0;
+  let lastConflictLogAt = 0;
   // eslint-disable-next-line no-constant-condition
   while (true) {
     try {
@@ -1374,8 +1399,25 @@ async function run() {
         }
       }
     } catch (error) {
-      console.error("Polling error:", error);
-      await new Promise((resolve) => setTimeout(resolve, 1500));
+      if (isTelegramPollingConflict(error)) {
+        const now = Date.now();
+        if (now - lastConflictLogAt >= POLLING_CONFLICT_LOG_INTERVAL_MS) {
+          lastConflictLogAt = now;
+          logBackend("telegram_polling_conflict", {
+            error: error.description,
+            backoffMs: POLLING_CONFLICT_BACKOFF_MS,
+            hint: "Another process is calling getUpdates with the same TELEGRAM_BOT_TOKEN. Stop duplicate Render services/local bots or rotate the token.",
+            renderServiceId: process.env.RENDER_SERVICE_ID || null,
+            renderInstanceId: process.env.RENDER_INSTANCE_ID || null,
+            renderGitCommit: process.env.RENDER_GIT_COMMIT || null,
+          });
+        }
+        await sleep(POLLING_CONFLICT_BACKOFF_MS);
+        continue;
+      }
+
+      logBackendError("telegram_polling_error", error);
+      await sleep(1500);
     }
   }
 }

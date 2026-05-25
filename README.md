@@ -15,6 +15,7 @@ Telegram bot bridge để đăng nhập/đăng xuất Zalo bằng **zca-js** (AP
 - `/login`: đăng nhập Zalo bằng QR theo luồng chuẩn `zca-js`.
 - `/status`: kiểm tra trạng thái phiên hiện tại.
 - `/logout`: xóa phiên đăng nhập + credentials đã lưu.
+- Relay Zalo -> Telegram qua forum topics, với luồng Inbox + `/bind` để tách topic riêng cho từng người gửi.
 
 ## Yêu cầu
 
@@ -48,3 +49,10 @@ npm start
 - Nếu credentials hết hạn/hỏng, bot sẽ tự yêu cầu login QR lại.
 
 > Khuyến nghị: chỉ login trong private chat với bot để tránh lộ thông tin nhạy cảm.
+
+## Ghi chú relay forum topic
+
+- Cấu hình `TELEGRAM_FORUM_CHAT_ID` bằng numeric chat ID của forum supergroup đã bật Topics.
+- Tin nhắn Zalo mới sẽ được chuyển vào topic Inbox trước.
+- Trong topic Inbox, reply `/bind` vào chính tin nhắn Zalo muốn tách riêng để bot tạo topic mới và bind sender đó vào topic mới.
+- Sau khi bind, các tin nhắn tiếp theo từ sender đó sẽ đi thẳng vào topic riêng.

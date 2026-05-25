@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { Zalo, LoginQRCallbackEventType } from "zca-js";
+import { Zalo, LoginQRCallbackEventType, ThreadType } from "zca-js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -36,6 +36,97 @@ if (!fs.existsSync(CREDENTIALS_DIR)) {
 
 const sessions = new Map();
 const loginInProgress = new Set();
+const RELAY_STATE_PATH = path.join(REPO_ROOT, "relay-state.json");
+const REPLAY_BIND_HINT = "Dùng /bind bằng cách reply vào tin nhắn này để tạo topic riêng.";
+
+function parseChatId(value) {
+  const trimmed = String(value || "").trim();
+  if (!trimmed) return null;
+
+  const asNumber = Number(trimmed);
+  return Number.isNaN(asNumber) ? trimmed : asNumber;
+}
+
+const FORUM_CHAT_ID = parseChatId(process.env.TELEGRAM_FORUM_CHAT_ID);
+const relayInboxTopics = new Map();
+const relayThreadTopics = new Map();
+const relayTopicThreads = new Map();
+const relayMessageIndex = new Map();
+
+function loadRelayState() {
+  if (!fs.existsSync(RELAY_STATE_PATH)) return;
+
+  try {
+    const parsed = JSON.parse(fs.readFileSync(RELAY_STATE_PATH, "utf8"));
+    const inboxes = parsed?.inboxes || {};
+    const threads = parsed?.threads || {};
+    const messages = parsed?.messages || {};
+
+    for (const [userId, info] of Object.entries(inboxes)) {
+      if (!info?.topicId) continue;
+      relayInboxTopics.set(String(userId), {
+        topicId: info.topicId,
+        topicName: info.topicName || null,
+      });
+      relayTopicThreads.set(String(info.topicId), {
+        kind: "inbox",
+        userId: String(userId),
+      });
+    }
+
+    for (const [threadKey, info] of Object.entries(threads)) {
+      if (!info?.topicId) continue;
+      relayThreadTopics.set(threadKey, {
+        topicId: info.topicId,
+        topicName: info.topicName || null,
+        userId: info.userId || null,
+        threadType: info.threadType || null,
+        threadId: info.threadId || null,
+      });
+      relayTopicThreads.set(String(info.topicId), {
+        kind: "thread",
+        userId: String(info.userId || ""),
+        threadKey,
+      });
+    }
+
+    for (const [messageId, info] of Object.entries(messages)) {
+      if (!info?.threadKey) continue;
+      relayMessageIndex.set(String(messageId), {
+        userId: info.userId || null,
+        threadKey: info.threadKey,
+        threadType: info.threadType || null,
+        threadId: info.threadId || null,
+        senderId: info.senderId || null,
+        senderName: info.senderName || null,
+      });
+    }
+  } catch (error) {
+    console.error("Failed to load relay state:", error);
+  }
+}
+
+function saveRelayState() {
+  const inboxes = {};
+  const threads = {};
+  const messages = {};
+
+  for (const [userId, info] of relayInboxTopics.entries()) {
+    inboxes[userId] = info;
+  }
+
+  for (const [threadKey, info] of relayThreadTopics.entries()) {
+    threads[threadKey] = info;
+  }
+
+  for (const [messageId, info] of relayMessageIndex.entries()) {
+    messages[messageId] = info;
+  }
+
+  fs.writeFileSync(RELAY_STATE_PATH, JSON.stringify({ inboxes, threads, messages }, null, 2), "utf8");
+}
+
+loadRelayState();
 
 function credentialsPathOf(userId) {
   return path.join(CREDENTIALS_DIR, `${userId}.json`);
@@ -62,6 +153,110 @@ function deleteCredentials(userId) {
   if (fs.existsSync(p)) fs.unlinkSync(p);
 }
 
+function threadKeyForZaloMessage(userId, message) {
+  return `${userId}:${message.type}:${message.threadId}`;
+}
+
+function topicNameForZaloMessage(message) {
+  const rawName = message.data?.dName || message.data?.uidFrom || "Zalo";
+  const kind = message.type === ThreadType.Group ? "Nhóm" : "Zalo";
+  const topicName = `${kind}: ${rawName}`;
+  return topicName.slice(0, 128);
+}
+
+function getRelayTopicInfo(threadKey) {
+  return relayThreadTopics.get(threadKey) || null;
+}
+
+function getInboxTopicInfo(userId) {
+  return relayInboxTopics.get(String(userId)) || null;
+}
+
+function setRelayTopicInfo(threadKey, topicInfo) {
+  relayThreadTopics.set(threadKey, topicInfo);
+  relayTopicThreads.set(String(topicInfo.topicId), {
+    kind: "thread",
+    userId: String(topicInfo.userId || ""),
+    threadKey,
+  });
+  saveRelayState();
+}
+
+function setInboxTopicInfo(userId, topicInfo) {
+  relayInboxTopics.set(String(userId), topicInfo);
+  relayTopicThreads.set(String(topicInfo.topicId), {
+    kind: "inbox",
+    userId: String(userId),
+  });
+  saveRelayState();
+}
+
+function setRelayMessageIndex(messageId, info) {
+  relayMessageIndex.set(String(messageId), info);
+  saveRelayState();
+}
+
+function deleteRelayMessageIndex(messageId) {
+  relayMessageIndex.delete(String(messageId));
+  saveRelayState();
+}
+
+async function ensureInboxTopic(session, userId) {
+  let topicInfo = getInboxTopicInfo(userId);
+  if (topicInfo) return topicInfo;
+
+  if (!FORUM_CHAT_ID) {
+    throw new Error("TELEGRAM_FORUM_CHAT_ID is not configured.");
+  }
+
+  const createdTopic = await tg("createForumTopic", {
+    chat_id: FORUM_CHAT_ID,
+    name: `Inbox ${userId}`,
+  });
+
+  topicInfo = {
+    topicId: createdTopic.message_thread_id,
+    topicName: createdTopic.name || `Inbox ${userId}`,
+  };
+  setInboxTopicInfo(userId, topicInfo);
+
+  return topicInfo;
+}
+
+function getSessionByUserId(userId) {
+  return sessions.get(Number(userId)) || sessions.get(String(userId)) || null;
+}
+
+function describeZaloContent(content) {
+  if (typeof content === "string") {
+    const trimmed = content.trim();
+    return trimmed || "[Tin nhắn trống]";
+  }
+
+  if (content && typeof content === "object") {
+    const candidate =
+      (typeof content.title === "string" && content.title.trim()) ||
+      (typeof content.description === "string" && content.description.trim()) ||
+      (typeof content.href === "string" && content.href.trim()) ||
+      null;
+
+    if (candidate) return candidate;
+    return "[Tin nhắn đính kèm]";
+  }
+
+  return "[Tin nhắn trống]";
+}
+
+function formatZaloRelayMessage(message, { pendingBind = false } = {}) {
+  const sender = message.data.dName || message.data.uidFrom || "Zalo";
+  const senderId = message.data.uidFrom || "unknown";
+  const scope = message.type === ThreadType.Group ? "Nhóm" : "Zalo";
+  const body = describeZaloContent(message.data.content);
+  const parts = [`${scope} · ${sender}`, `ID: ${senderId}`, body];
+  if (pendingBind) parts.push(REPLAY_BIND_HINT);
+  return parts.join("\n");
+}
+
 async function tg(method, body) {
   const res = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/${method}`, {
     method: "POST",
@@ -75,18 +270,97 @@ async function tg(method, body) {
   return data.result;
 }
 
-async function sendMessage(chatId, text) {
-  return tg("sendMessage", { chat_id: chatId, text });
+async function sendMessage(chatId, text, extra = {}) {
+  return tg("sendMessage", { chat_id: chatId, text, ...extra });
+}
+
+async function sendForumMessage(threadId, text, extra = {}) {
+  if (!FORUM_CHAT_ID) {
+    throw new Error("TELEGRAM_FORUM_CHAT_ID is not configured.");
+  }
+
+  return sendMessage(FORUM_CHAT_ID, text, {
+    message_thread_id: threadId,
+    ...extra,
+  });
 }
 
 async function sendPhoto(chatId, base64Png, caption) {
-  const dataUri = `data:image/png;base64,${base64Png}`;
-  return tg("sendPhoto", { chat_id: chatId, photo: dataUri, caption });
+  const cleanedBase64 = String(base64Png || "").replace(/^data:image\/png;base64,/, "");
+  const form = new FormData();
+  form.append("chat_id", String(chatId));
+  if (caption) form.append("caption", caption);
+  form.append("photo", new Blob([Buffer.from(cleanedBase64, "base64")], { type: "image/png" }), "qr.png");
+
+  const res = await fetch(`https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendPhoto`, {
+    method: "POST",
+    body: form,
+  });
+  const data = await res.json();
+  if (!data.ok) {
+    throw new Error(`Telegram API error (sendPhoto): ${data.description || "unknown"}`);
+  }
+  return data.result;
+}
+
+async function ensureRelayBridge(session, userId, chatId) {
+  if (!session || session.relayListenerStarted || !session.api?.listener) return;
+
+  session.relayListenerStarted = true;
+
+  session.api.listener.on("message", async (message) => {
+    try {
+      if (message.isSelf) return;
+      if (!FORUM_CHAT_ID) {
+        console.warn("TELEGRAM_FORUM_CHAT_ID is not configured; skipping Zalo relay.");
+        return;
+      }
+
+      const threadKey = threadKeyForZaloMessage(userId, message);
+      const boundTopicInfo = getRelayTopicInfo(threadKey);
+      const destinationTopicInfo = boundTopicInfo || (await ensureInboxTopic(session, userId));
+      const sentMessage = await sendForumMessage(
+        destinationTopicInfo.topicId,
+        formatZaloRelayMessage(message, { pendingBind: !boundTopicInfo })
+      );
+
+      if (!boundTopicInfo && sentMessage?.message_id) {
+        setRelayMessageIndex(sentMessage.message_id, {
+          userId,
+          threadKey,
+          threadType: message.type,
+          threadId: message.threadId,
+          senderId: message.data?.uidFrom || null,
+          senderName: message.data?.dName || null,
+        });
+      }
+    } catch (error) {
+      console.error("Relay failed:", error);
+    }
+  });
+
+  session.api.listener.on("error", (error) => {
+    console.error("Zalo listener error:", error);
+  });
+
+  session.api.listener.start({ retryOnClose: true });
+
+  if (chatId) {
+    if (FORUM_CHAT_ID) {
+      await sendMessage(chatId, "Đã bật bridge Zalo -> Telegram. Tin nhắn chưa bind sẽ vào topic Inbox, sau đó bạn có thể /bind bằng reply để tách topic riêng.");
+    } else {
+      await sendMessage(chatId, "Đã đăng nhập Zalo, nhưng chưa cấu hình TELEGRAM_FORUM_CHAT_ID để relay sang Telegram.");
+    }
+  }
 }
 
 async function ensureSession(userId, chatId) {
   const existing = sessions.get(userId);
-  if (existing) return existing;
+  if (existing) {
+    if (chatId) existing.telegramChatId = chatId;
+    await ensureRelayBridge(existing, userId, chatId);
+    return existing;
+  }
 
   const credentials = loadCredentials(userId);
   if (!credentials) return null;
@@ -94,13 +368,18 @@ async function ensureSession(userId, chatId) {
   try {
     const zalo = new Zalo();
     const api = await zalo.login(credentials);
-    sessions.set(userId, {
+    const session = {
       api,
       createdAt: new Date().toISOString(),
       credentials,
-    });
+      telegramChatId: chatId,
+      relayListenerStarted: false,
+    };
+
+    sessions.set(userId, session);
+    await ensureRelayBridge(session, userId, chatId);
     await sendMessage(chatId, "Đã khôi phục phiên Zalo từ credentials đã lưu.");
-    return sessions.get(userId);
+    return session;
   } catch {
     deleteCredentials(userId);
     return null;
@@ -114,7 +393,8 @@ async function handleStart(chatId) {
       "Dùng các lệnh:\n" +
       "/login - Đăng nhập Zalo bằng QR theo cách zca-js\n" +
       "/status - Kiểm tra trạng thái phiên\n" +
-      "/logout - Xóa phiên đăng nhập"
+      "/logout - Xóa phiên đăng nhập\n" +
+      "Nếu đã cấu hình TELEGRAM_FORUM_CHAT_ID, tin nhắn chưa bind sẽ vào topic Inbox. Reply /bind vào tin nhắn đó để tách topic riêng."
   );
 }
 
@@ -127,8 +407,8 @@ async function handleLogin(userId, chatId) {
   loginInProgress.add(userId);
 
   try {
-    const session = await ensureSession(userId, chatId);
-    if (session) {
+    const existingSession = await ensureSession(userId, chatId);
+    if (existingSession) {
       await sendMessage(chatId, "Bạn đã đăng nhập sẵn. Dùng /status để kiểm tra.");
       return;
     }
@@ -141,11 +421,7 @@ async function handleLogin(userId, chatId) {
     const api = await zalo.loginQR({}, async (event) => {
       switch (event.type) {
         case LoginQRCallbackEventType.QRCodeGenerated:
-          await sendPhoto(
-            chatId,
-            event.data.image,
-            "Quét QR trong app Zalo để đăng nhập."
-          );
+          await sendPhoto(chatId, event.data.image, "Quét QR trong app Zalo để đăng nhập.");
           break;
         case LoginQRCallbackEventType.QRCodeScanned:
           await sendMessage(chatId, `Đã quét QR: ${event.data.display_name}. Xác nhận trên điện thoại...`);
@@ -171,11 +447,16 @@ async function handleLogin(userId, chatId) {
     await api.fetchAccountInfo();
 
     const createdAt = new Date().toISOString();
-    sessions.set(userId, {
+    const session = {
       api,
       createdAt,
       credentials: latestCredentials,
-    });
+      telegramChatId: chatId,
+      relayListenerStarted: false,
+    };
+
+    sessions.set(userId, session);
+    await ensureRelayBridge(session, userId, chatId);
 
     if (latestCredentials) {
       saveCredentials(userId, latestCredentials);
@@ -197,27 +478,174 @@ async function handleStatus(userId, chatId) {
     return;
   }
 
-  await sendMessage(chatId, `Đang đăng nhập Zalo.\nThời điểm tạo phiên: ${session.createdAt}`);
+  const topicCount = relayThreadTopics.size;
+  const inboxTopic = getInboxTopicInfo(userId);
+  await sendMessage(
+    chatId,
+    `Đang đăng nhập Zalo.\nThời điểm tạo phiên: ${session.createdAt}\nInbox topic: ${inboxTopic?.topicId || "chưa tạo"}\nForum topics đã map: ${topicCount}`
+  );
 }
 
 async function handleLogout(userId, chatId) {
+  const session = sessions.get(userId);
+  if (session?.api?.listener?.stop) {
+    try {
+      session.api.listener.stop();
+    } catch {
+      // Ignore stop errors during cleanup.
+    }
+  }
+
   sessions.delete(userId);
+  relayInboxTopics.delete(String(userId));
+  for (const [threadKey, info] of relayThreadTopics.entries()) {
+    if (String(info.userId) === String(userId)) {
+      relayThreadTopics.delete(threadKey);
+      relayTopicThreads.delete(String(info.topicId));
+    }
+  }
+  for (const [messageId, info] of relayMessageIndex.entries()) {
+    if (String(info.userId) === String(userId)) {
+      relayMessageIndex.delete(messageId);
+    }
+  }
+  saveRelayState();
   deleteCredentials(userId);
   await sendMessage(chatId, "Đã logout và xóa credentials đã lưu.");
 }
 
-async function handleCommand(message) {
+function parseBindCommand(text) {
+  const trimmed = (text || "").trim();
+  if (!trimmed.toLowerCase().startsWith("/bind")) return null;
+
+  const rest = trimmed.slice(5).trim();
+  return rest || null;
+}
+
+function topicInfoForReply(message) {
+  const replyMessageId = message?.reply_to_message?.message_id;
+  if (!replyMessageId) return null;
+  return relayMessageIndex.get(String(replyMessageId)) || null;
+}
+
+async function handleForumBindCommand(message, topicMapping, topicInfo) {
+  const customTopicName = parseBindCommand(message?.text || "");
+  const replyInfo = topicInfoForReply(message);
+
+  if (!replyInfo) {
+    await sendForumMessage(topicInfo.topicId, "Hãy reply /bind vào đúng tin nhắn Zalo đã được chuyển vào Inbox topic.");
+    return;
+  }
+
+  const existing = getRelayTopicInfo(replyInfo.threadKey);
+  if (existing) {
+    await sendForumMessage(existing.topicId, "Người gửi này đã được bind vào topic riêng rồi.");
+    return;
+  }
+
+  const session = getSessionByUserId(replyInfo.userId);
+  if (!session) {
+    await sendForumMessage(topicInfo.topicId, "Không tìm thấy session Zalo tương ứng để bind.");
+    return;
+  }
+
+  const sourceName = customTopicName || `Zalo: ${replyInfo.senderName || replyInfo.senderId || replyInfo.threadId}`;
+
+  const createdTopic = await tg("createForumTopic", {
+    chat_id: FORUM_CHAT_ID,
+    name: sourceName,
+  });
+
+  const newTopicInfo = {
+    topicId: createdTopic.message_thread_id,
+    topicName: createdTopic.name || sourceName,
+    userId: replyInfo.userId,
+    threadType: replyInfo.threadType,
+    threadId: replyInfo.threadId,
+  };
+
+  setRelayTopicInfo(replyInfo.threadKey, newTopicInfo);
+  deleteRelayMessageIndex(message.reply_to_message.message_id);
+
+  await sendForumMessage(newTopicInfo.topicId, `Đã bind topic riêng cho người gửi này. Từ giờ tin nhắn tiếp theo sẽ đi thẳng vào topic này.`);
+  await sendForumMessage(topicInfo.topicId, `Đã bind thành công sang topic ${newTopicInfo.topicId}.`);
+}
+
+async function handleTelegramForumMessage(message) {
+  const text = (message?.text || "").trim();
+  const chatId = message?.chat?.id;
+  const topicId = message?.message_thread_id;
+  if (!chatId || !topicId) return;
+  if (!FORUM_CHAT_ID || chatId !== FORUM_CHAT_ID) return;
+  if (message?.from?.is_bot) return;
+
+  const topicMapping = relayTopicThreads.get(String(topicId));
+  if (!topicMapping) {
+    await sendForumMessage(topicId, "Topic này chưa được liên kết với luồng relay nào.");
+    return;
+  }
+
+  if (text.startsWith("/bind")) {
+    if (topicMapping.kind !== "inbox") {
+      await sendForumMessage(topicId, "Chỉ bind từ Inbox topic. Reply /bind vào tin nhắn Zalo ở Inbox topic để tách topic riêng.");
+      return;
+    }
+
+    await handleForumBindCommand(message, topicMapping, { topicId });
+    return;
+  }
+
+  if (!text) return;
+  if (text.startsWith("/")) return;
+
+  if (topicMapping.kind === "inbox") {
+    await sendForumMessage(topicId, "Reply /bind vào tin nhắn Zalo tương ứng để tạo topic riêng cho người gửi này.");
+    return;
+  }
+
+  const topicInfo = getRelayTopicInfo(topicMapping.threadKey);
+  if (!topicInfo) {
+    await sendForumMessage(topicId, "Topic này thiếu metadata liên kết Zalo. Hãy bind lại từ Inbox topic.");
+    return;
+  }
+
+  const session = getSessionByUserId(topicInfo?.userId);
+  if (!session) {
+    await sendForumMessage(topicId, "Chưa có phiên Zalo nào đang hoạt động.");
+    return;
+  }
+
+  await session.api.sendMessage(
+    {
+      msg: text,
+    },
+    topicInfo.threadId,
+    topicInfo.threadType
+  );
+}
+
+async function handleTelegramMessage(message) {
   const text = (message?.text || "").trim();
   const chatId = message?.chat?.id;
   const userId = message?.from?.id;
-  if (!text || !chatId || !userId) return;
+  if (!chatId || !userId) return;
+
+  if (FORUM_CHAT_ID && chatId === FORUM_CHAT_ID && message?.message_thread_id) {
+    return handleTelegramForumMessage(message);
+  }
 
   if (text.startsWith("/start")) return handleStart(chatId);
   if (text.startsWith("/login")) return handleLogin(userId, chatId);
   if (text.startsWith("/status")) return handleStatus(userId, chatId);
   if (text.startsWith("/logout")) return handleLogout(userId, chatId);
 
-  return sendMessage(chatId, "Lệnh không hợp lệ. Dùng /start để xem hướng dẫn.");
+  if (text) {
+    const session = sessions.get(userId);
+    if (session && FORUM_CHAT_ID) {
+      await sendMessage(chatId, "Hãy gửi tin nhắn trong topic forum tương ứng để trả lời Zalo.");
+      return;
+    }
+  }
 }
 
 async function run() {
@@ -235,7 +663,7 @@ async function run() {
         offset = upd.update_id + 1;
         if (upd.message) {
           // no-await-in-loop intentionally to keep command order per update
-          await handleCommand(upd.message);
+          await handleTelegramMessage(upd.message);
         }
       }
     } catch (error) {

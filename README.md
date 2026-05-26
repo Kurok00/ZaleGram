@@ -15,6 +15,7 @@ Telegram bot bridge để đăng nhập/đăng xuất Zalo bằng **zca-js** (AP
 - `/login`: đăng nhập Zalo bằng QR theo luồng chuẩn `zca-js`.
 - `/status`: kiểm tra trạng thái phiên hiện tại.
 - `/logout`: xóa phiên đăng nhập + credentials đã lưu.
+- `/recover_topics`: tạo lại toàn bộ forum topics đã map từ relay state hiện có.
 - Relay Zalo -> Telegram qua forum topics, với luồng Inbox + `/bind` để tách topic riêng cho từng người gửi.
 - Tự động recreate/rebind topic đã bind khi Telegram xoá topic cũ.
 - Tự động ping URL Render mỗi 9 phút để giữ service free sống.

@@ -238,6 +238,21 @@ await api.sendMessage({ msg: "Xin chào" }, threadId, threadType);
 5. **Nhóm API theo chức năng** để dễ bảo trì: bạn bè, nhóm, tin nhắn, nhắc việc, cài đặt...
 6. **Xử lý lỗi và retry** vì đây là API không chính thức, có thể thay đổi theo Zalo Web.
 
+## 6) Hướng dẫn sử dụng tính năng gửi tin
+
+- `/friends` hoặc nút **Friend List**: mở một Topic "Friend List" trong Forum Telegram. Dùng các nút để duyệt và chọn bạn bè.
+- Mở topic riêng cho một bạn bè: nhấn tên bạn trong Friend List → bot sẽ tạo (hoặc mở) một Topic riêng cho bạn đó. Gõ hoặc gửi file trong Topic đó để gửi trực tiếp sang Zalo người bạn đã chọn.
+- Gửi tin trực tiếp tới người bất kỳ: nếu bạn đã nhận tin từ người đó trước đó trong Inbox topic, reply vào tin nhắn Zalo trong Inbox với `/bind` để tách thành Topic riêng; từ Topic đó gửi tin sẽ chuyển thẳng sang Zalo.
+- Gửi media từ Telegram sang Zalo: gửi ảnh/video/file vào Topic, bot sẽ tải xuống và gửi sang Zalo (lưu ý giới hạn 20MB khi tải từ Telegram).
+- Nhận tin tự gửi từ Zalo: bot sẽ hiển thị cả tin bạn gửi từ thiết bị khác. Để tránh vòng lặp (bot gửi → Zalo → bot), bot tự động phát hiện và lọc các tin xuất phát trực tiếp từ các tin bot vừa gửi từ Telegram trong khoảng thời gian ngắn.
+
+Ví dụ nhanh:
+
+1. Gõ `/friends` → mở Friend List.
+2. Chọn một bạn → bot tạo Topic "Friend: <Tên>".
+3. Gõ tin trong Topic đó → tin sẽ được gửi sang Zalo cho bạn ấy.
+
+
 ---
 
 ## 5) Lưu ý an toàn

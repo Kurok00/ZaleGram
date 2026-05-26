@@ -186,6 +186,47 @@ function ensureSessionKeepAlive(session, userId) {
   return true;
 }
 
+// Outgoing-send tracking to avoid relay loops (Telegram -> Zalo -> Telegram)
+function recordOutgoingToZalo(session, threadId, threadType, msgPayload) {
+  if (!session) return;
+  try {
+    session.recentOutgoing = session.recentOutgoing || [];
+    const msgText = String((msgPayload && msgPayload.msg) || "");
+    const attachments = Array.isArray(msgPayload?.attachments)
+      ? msgPayload.attachments.map((a) => a.filePath || a.name || String(a)).join("|")
+      : "";
+    const hash = JSON.stringify({ threadId: String(threadId), threadType: String(threadType), msg: msgText, attachments });
+    session.recentOutgoing.push({ hash, ts: Date.now() });
+    // keep small window
+    const cutoff = Date.now() - 30_000;
+    session.recentOutgoing = session.recentOutgoing.filter((e) => e.ts >= cutoff);
+  } catch (err) {
+    // ignore
+  }
+}
+
+function isLikelyLoop(session, message) {
+  try {
+    if (!session || !Array.isArray(session.recentOutgoing) || session.recentOutgoing.length === 0) return false;
+    const msgText = messageCaptionFromContent(message?.data?.content) || (typeof message?.data?.content === "string" ? message.data.content : "") || "";
+    const media = extractZaloMediaFromMessage(message);
+    const attachments = media ? `${media.kind}:${String(media.source || "")}` : "";
+    const hash = JSON.stringify({ threadId: String(message.threadId), threadType: String(message.type), msg: String(msgText), attachments });
+    const cutoff = Date.now() - 30_000;
+    return session.recentOutgoing.some((e) => e.hash === hash && e.ts >= cutoff);
+  } catch (err) {
+    return false;
+  }
+}
+
+async function sendToZalo(session, payload, threadId, threadType) {
+  const res = await session.api.sendMessage(payload, threadId, threadType);
+  try {
+    recordOutgoingToZalo(session, threadId, threadType, payload);
+  } catch (e) {}
+  return res;
+}
+
 function applyRelayState(parsed) {
   try {
     const inboxes = parsed?.inboxes || {};
@@ -1277,6 +1318,7 @@ async function autoRestoreSessions() {
         credentials,
         telegramChatId: FORUM_CHAT_ID, // gửi thông báo vào forum chat chung
         relayListenerStarted: false,
+        recentOutgoing: [],
       };
       sessions.set(userId, session);
       recoverRelayBindingsForUser(userId);
@@ -1712,6 +1754,18 @@ async function ensureRelayBridge(session, userId, chatId) {
 
   session.api.listener.on("message", async (message) => {
     try {
+      // If this message is sent by the logged-in Zalo account, check whether
+      // it likely originated from a recent Telegram->Zalo send to avoid loops.
+      if (message?.isSelf) {
+        if (isLikelyLoop(session, message)) {
+          logBackend("zalo_loop_detected_skip", {
+            userId: String(userId),
+            threadId: message.threadId || null,
+            senderId: message.data?.uidFrom || null,
+          });
+          return;
+        }
+      }
       if (!FORUM_CHAT_ID) {
         console.warn("TELEGRAM_FORUM_CHAT_ID is not configured; skipping Zalo relay.");
         return;
@@ -1893,6 +1947,7 @@ async function ensureSession(userId, chatId) {
       credentials,
       telegramChatId: chatId,
       relayListenerStarted: false,
+      recentOutgoing: [],
     };
 
     sessions.set(userId, session);
@@ -1982,6 +2037,7 @@ async function handleLogin(userId, chatId) {
       credentials: latestCredentials,
       telegramChatId: chatId,
       relayListenerStarted: false,
+      recentOutgoing: [],
     };
 
     sessions.set(userId, session);
@@ -2514,7 +2570,7 @@ async function handleTelegramForumMessage(message) {
           zaloThreadId,
           zaloThreadType,
         });
-        await session.api.sendMessage(msgPayload, zaloThreadId, zaloThreadType);
+        await sendToZalo(session, msgPayload, zaloThreadId, zaloThreadType);
         logBackend("telegram_media_sent_to_zalo", {
           topicId,
           messageId: message?.message_id || null,
@@ -2554,7 +2610,7 @@ async function handleTelegramForumMessage(message) {
         zaloThreadId,
         textLength: text.length,
       });
-      await session.api.sendMessage({ msg: text }, zaloThreadId, zaloThreadType);
+      await sendToZalo(session, { msg: text }, zaloThreadId, zaloThreadType);
       logBackend("telegram_text_sent_to_zalo", {
         topicId,
         messageId: message?.message_id || null,

@@ -4,6 +4,23 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { Zalo, LoginQRCallbackEventType, ThreadType } from "zca-js";
+import sharp from "sharp";
+
+// imageMetadataGetter bắt buộc từ zca-js v2.0.0 để gửi ảnh/gif bằng file path
+async function imageMetadataGetter(filePath) {
+  const data = await fs.promises.readFile(filePath);
+  const metadata = await sharp(data).metadata();
+  return {
+    width: metadata.width,
+    height: metadata.height,
+    size: metadata.size || data.byteLength,
+  };
+}
+
+// Tạo Zalo instance với imageMetadataGetter đã cấu hình sẵn
+function makeZalo() {
+  return new Zalo({ imageMetadataGetter });
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -120,6 +137,12 @@ function applyRelayState(parsed) {
     const inboxes = parsed?.inboxes || {};
     const threads = parsed?.threads || {};
     const messages = parsed?.messages || {};
+
+    logBackend("relay_state_apply_start", {
+      inboxKeys: Object.keys(inboxes),
+      threadKeys: Object.keys(threads),
+      messageCount: Object.keys(messages).length,
+    });
 
     relayInboxTopics.clear();
     relayThreadTopics.clear();
@@ -259,8 +282,9 @@ function getInboxTopicInfo(userId) {
 }
 
 function inboxKeyForZaloMessage(userId, message) {
-  // Dùng prefix "inbox:" để phân biệt với threadKey, tránh xung đột key
-  return `inbox:${threadKeyForZaloMessage(userId, message)}`;
+  // Key dùng để lưu inbox topic — phải khớp với format trong applyRelayState (plain threadKey)
+  // KHÔNG dùng prefix "inbox:" vì applyRelayState restore từ JSON dùng key gốc
+  return threadKeyForZaloMessage(userId, message);
 }
 
 function inboxTopicNameForZaloMessage(userId, message) {
@@ -645,19 +669,78 @@ async function restoreRelayStateFromTelegramBackup() {
 async function initializeRelayState() {
   if (loadRelayStateFromDisk()) {
     scheduleRelayStateBackup();
+  } else {
+    try {
+      const restored = await restoreRelayStateFromTelegramBackup();
+      if (!restored) {
+        logBackend("relay_state_restore_not_found", { forumChatId: FORUM_CHAT_ID });
+      } else {
+        scheduleRelayStateBackup();
+      }
+    } catch (error) {
+      logBackendError("relay_state_restore_failed", error);
+    }
+  }
+
+  // Sau khi load state xong, tự động khôi phục session Zalo từ credentials đã lưu
+  // để relay bridge hoạt động ngay mà không cần user gõ /login lại
+  await autoRestoreSessions();
+}
+
+async function autoRestoreSessions() {
+  if (!fs.existsSync(CREDENTIALS_DIR)) {
+    logBackend("auto_restore_sessions_skipped", { reason: "no_credentials_dir" });
     return;
   }
 
-  try {
-    const restored = await restoreRelayStateFromTelegramBackup();
-    if (!restored) {
-      logBackend("relay_state_restore_not_found", { forumChatId: FORUM_CHAT_ID });
-    } else {
-      scheduleRelayStateBackup();
+  const files = fs.readdirSync(CREDENTIALS_DIR).filter((f) => f.endsWith(".json"));
+  logBackend("auto_restore_sessions_start", { count: files.length, files });
+
+  for (const file of files) {
+    const userId = Number(file.replace(".json", ""));
+    if (!userId || Number.isNaN(userId)) continue;
+
+    const credentials = loadCredentials(userId);
+    if (!credentials) {
+      logBackend("auto_restore_session_skip", { userId, reason: "invalid_credentials" });
+      continue;
     }
-  } catch (error) {
-    logBackendError("relay_state_restore_failed", error);
+
+    try {
+      logBackend("auto_restore_session_attempt", { userId });
+      const zalo = makeZalo();
+      const api = await zalo.login(credentials);
+      const session = {
+        api,
+        createdAt: new Date().toISOString(),
+        credentials,
+        telegramChatId: FORUM_CHAT_ID, // gửi thông báo vào forum chat chung
+        relayListenerStarted: false,
+      };
+      sessions.set(userId, session);
+      // Không truyền chatId để không gửi thông báo "Đã bật bridge" khi auto-restore
+      await ensureRelayBridge(session, userId, null);
+      logBackend("auto_restore_session_success", { userId });
+
+      // Thông báo vào forum chat nếu có
+      if (FORUM_CHAT_ID) {
+        try {
+          await sendMessage(FORUM_CHAT_ID, `✅ Đã tự động khôi phục phiên Zalo cho user ${userId}. Relay bridge đang chạy.`);
+        } catch (_) {}
+      }
+    } catch (err) {
+      logBackendError("auto_restore_session_failed", err, { userId });
+      // Credentials hết hạn → xóa đi
+      deleteCredentials(userId);
+      if (FORUM_CHAT_ID) {
+        try {
+          await sendMessage(FORUM_CHAT_ID, `⚠️ Không thể khôi phục phiên Zalo cho user ${userId}. Credentials hết hạn. Dùng /login để đăng nhập lại.`);
+        } catch (_) {}
+      }
+    }
   }
+
+  logBackend("auto_restore_sessions_done", { restored: sessions.size });
 }
 
 // Admin chat for alerts (falls back to forum chat if not set)
@@ -904,7 +987,7 @@ async function ensureSession(userId, chatId) {
   }
 
   try {
-    const zalo = new Zalo();
+    const zalo = makeZalo();
     const api = await zalo.login(credentials);
     const session = {
       api,
@@ -969,7 +1052,7 @@ async function handleLogin(userId, chatId) {
 
     await sendMessage(chatId, "Bắt đầu tạo QR đăng nhập Zalo...");
 
-    const zalo = new Zalo();
+    const zalo = makeZalo();
     let latestCredentials = null;
 
     const api = await zalo.loginQR({}, async (event) => {
@@ -1034,7 +1117,7 @@ async function handleStatus(userId, chatId) {
   }
 
   const topicCount = relayThreadTopics.size;
-  const inboxTopic = getInboxTopicInfo(`inbox:${String(userId)}`);
+  const inboxTopic = getInboxTopicInfo(String(userId));
   await sendMessage(
     chatId,
     `Đang đăng nhập Zalo.\nThời điểm tạo phiên: ${session.createdAt}\nInbox topic: ${inboxTopic?.topicId || "chưa tạo"}\nForum topics đã map: ${topicCount}`
@@ -1299,10 +1382,15 @@ async function handleTelegramForumMessage(message) {
       userId: topicInfo?.userId ?? null,
       threadType: topicInfo?.threadType ?? null,
       threadId: topicInfo?.threadId ?? null,
+      hint: "User cần /login lại để khôi phục session Zalo",
     });
-    await sendForumMessage(topicId, "Chưa có phiên Zalo nào đang hoạt động.");
+    await sendForumMessage(topicId, "⚠️ Chưa có phiên Zalo nào đang hoạt động. Dùng /login để đăng nhập lại.");
     return;
   }
+
+  // Đảm bảo threadType là number (có thể bị serialize thành string khi restore từ JSON)
+  const zaloThreadId = String(topicInfo.threadId);
+  const zaloThreadType = Number(topicInfo.threadType ?? 0);
 
   logBackend("telegram_to_zalo_ready", {
     topicId,
@@ -1315,76 +1403,127 @@ async function handleTelegramForumMessage(message) {
     textLength: text.length,
   });
 
-  // Hàm tải file từ Telegram và lưu vào thư mục tạm, trả về đường dẫn vật lý
-  async function downloadTelegramFile(fileObj, originalNameFallback) {
+  // Hàm lấy URL public của file trên Telegram CDN (dùng cho video)
+  async function getTelegramFileUrl(fileObj) {
     let fileId = null;
     if (Array.isArray(fileObj)) {
-      // photo: chọn kích thước lớn nhất
       fileId = fileObj[fileObj.length - 1].file_id;
-    } else if (fileObj && fileObj.file_id) {
+    } else if (fileObj?.file_id) {
       fileId = fileObj.file_id;
-    } else {
-      return null;
     }
-    const fileInfo = await tg('getFile', { file_id: fileId });
-    if (!fileInfo || !fileInfo.file_path) return null;
-    const url = `https://api.telegram.org/file/bot${TELEGRAM_BOT_TOKEN}/${fileInfo.file_path}`;
+    if (!fileId) return null;
+    const fileInfo = await tg("getFile", { file_id: fileId });
+    if (!fileInfo?.file_path) return null;
+    return `https://api.telegram.org/file/bot${TELEGRAM_BOT_TOKEN}/${fileInfo.file_path}`;
+  }
+
+  // Hàm tải file từ Telegram về disk tạm (dùng cho ảnh, document)
+  async function downloadTelegramFile(fileObj, originalNameFallback) {
+    const url = await getTelegramFileUrl(fileObj);
+    if (!url) return null;
     const res = await fetch(url);
     if (!res.ok) return null;
     const buf = Buffer.from(await res.arrayBuffer());
-    
-    // Đảm bảo thư mục tạm tồn tại
-    const tempDir = path.join(REPO_ROOT, "temp_downloads");
-    if (!fs.existsSync(tempDir)) {
-      fs.mkdirSync(tempDir, { recursive: true });
-    }
 
-    const originalName = fileInfo.file_path.split('/').pop() || originalNameFallback || "file.bin";
+    const tempDir = path.join(REPO_ROOT, "temp_downloads");
+    if (!fs.existsSync(tempDir)) fs.mkdirSync(tempDir, { recursive: true });
+
+    const originalName = url.split("/").pop() || originalNameFallback || "file.bin";
     const tmpPath = path.join(tempDir, `tg_${Date.now()}_${originalName}`);
     fs.writeFileSync(tmpPath, buf);
     return tmpPath;
   }
 
-  // Nếu message có media (photo/video/document), tải file từ Telegram và gửi sang Zalo
+  // Nếu message có media (photo/video/document), xử lý từng loại riêng
   if (message.photo || message.video || message.document) {
     let tmpPath = null;
     try {
-      if (message.photo) {
-        tmpPath = await downloadTelegramFile(message.photo, "photo.jpg");
-      } else if (message.video) {
-        tmpPath = await downloadTelegramFile(message.video, "video.mp4");
-      } else if (message.document) {
-        tmpPath = await downloadTelegramFile(message.document, message.document.file_name);
+      // --- VIDEO: dùng api.sendVideo với URL trực tiếp từ Telegram CDN ---
+      if (message.video) {
+        const videoUrl = await getTelegramFileUrl(message.video);
+        if (!videoUrl) {
+          await sendForumMessage(topicId, "Không thể lấy URL video từ Telegram.");
+          return;
+        }
+
+        // Thumbnail: dùng thumb nếu có, fallback về videoUrl
+        const thumbUrl = message.video.thumb?.file_id
+          ? (await getTelegramFileUrl(message.video.thumb)) || videoUrl
+          : videoUrl;
+
+        const videoOptions = {
+          msg: message.caption || "",
+          videoUrl,
+          thumbnailUrl: thumbUrl,
+          duration: message.video.duration ? message.video.duration * 1000 : undefined,
+          width: message.video.width || undefined,
+          height: message.video.height || undefined,
+        };
+
+        logBackend("telegram_video_send_to_zalo_attempt", {
+          topicId,
+          messageId: message?.message_id || null,
+          videoUrl,
+          thumbUrl,
+          zaloThreadId,
+          zaloThreadType,
+        });
+
+        await session.api.sendVideo(videoOptions, zaloThreadId, zaloThreadType);
+        logBackend("telegram_video_sent_to_zalo", {
+          topicId,
+          messageId: message?.message_id || null,
+          zaloThreadId,
+          zaloThreadType,
+        });
+        return;
       }
 
+      // --- PHOTO / DOCUMENT: tải về disk rồi dùng sendMessage + attachments ---
+      if (message.photo) {
+        tmpPath = await downloadTelegramFile(message.photo, "photo.jpg");
+      } else if (message.document) {
+        tmpPath = await downloadTelegramFile(message.document, message.document.file_name || "file.bin");
+      }
+
+      logBackend("telegram_media_download_done", {
+        topicId,
+        messageId: message?.message_id || null,
+        tmpPath,
+        zaloThreadId,
+        zaloThreadType,
+      });
+
       if (tmpPath) {
-        await session.api.sendMessage(
-          { 
-            msg: message.caption || "", 
-            attachments: [tmpPath] 
-          },
-          topicInfo.threadId,
-          topicInfo.threadType
-        );
+        const msgPayload = { msg: message.caption || "", attachments: [tmpPath] };
+        logBackend("telegram_media_send_to_zalo_attempt", {
+          topicId,
+          msgPayload: { msg: msgPayload.msg, attachments: msgPayload.attachments },
+          zaloThreadId,
+          zaloThreadType,
+        });
+        await session.api.sendMessage(msgPayload, zaloThreadId, zaloThreadType);
         logBackend("telegram_media_sent_to_zalo", {
           topicId,
           messageId: message?.message_id || null,
-          threadKey: topicMapping.threadKey,
-          threadType: topicInfo.threadType ?? null,
-          threadId: topicInfo.threadId ?? null,
+          zaloThreadId,
+          zaloThreadType,
         });
+      } else {
+        logBackend("telegram_media_download_failed", { topicId, messageId: message?.message_id || null });
+        await sendForumMessage(topicId, "Không thể tải file từ Telegram.");
       }
     } catch (err) {
       logBackendError("telegram_media_send_to_zalo_failed", err, {
         topicId,
         messageId: message?.message_id || null,
         threadKey: topicMapping.threadKey,
-        threadType: topicInfo.threadType ?? null,
-        threadId: topicInfo.threadId ?? null,
+        zaloThreadType,
+        zaloThreadId,
+        tmpPath,
       });
-      await sendForumMessage(topicId, 'Không thể gửi file đến Zalo: ' + String(err?.message || err));
+      await sendForumMessage(topicId, "❌ Không thể gửi media đến Zalo: " + String(err?.message || err));
     } finally {
-      // Xoá file tạm sau khi gửi xong (hoặc lỗi)
       if (tmpPath && fs.existsSync(tmpPath)) {
         try { fs.unlinkSync(tmpPath); } catch (e) { console.error("Không thể xoá file tạm:", e); }
       }
@@ -1395,13 +1534,21 @@ async function handleTelegramForumMessage(message) {
   // Nếu không có media, gửi text bình thường
   if (text) {
     try {
-      await session.api.sendMessage({ msg: text }, topicInfo.threadId, topicInfo.threadType);
+      logBackend("telegram_text_send_to_zalo_attempt", {
+        topicId,
+        messageId: message?.message_id || null,
+        threadKey: topicMapping.threadKey,
+        zaloThreadType,
+        zaloThreadId,
+        textLength: text.length,
+      });
+      await session.api.sendMessage({ msg: text }, zaloThreadId, zaloThreadType);
       logBackend("telegram_text_sent_to_zalo", {
         topicId,
         messageId: message?.message_id || null,
         threadKey: topicMapping.threadKey,
-        threadType: topicInfo.threadType ?? null,
-        threadId: topicInfo.threadId ?? null,
+        zaloThreadType,
+        zaloThreadId,
         textLength: text.length,
       });
     } catch (err) {
@@ -1409,10 +1556,10 @@ async function handleTelegramForumMessage(message) {
         topicId,
         messageId: message?.message_id || null,
         threadKey: topicMapping.threadKey,
-        threadType: topicInfo.threadType ?? null,
-        threadId: topicInfo.threadId ?? null,
+        zaloThreadType,
+        zaloThreadId,
       });
-      await sendForumMessage(topicId, 'Không thể gửi tin nhắn đến Zalo: ' + String(err?.message || err));
+      await sendForumMessage(topicId, "❌ Không thể gửi tin nhắn đến Zalo: " + String(err?.message || err));
     }
   }
 }
@@ -1537,6 +1684,16 @@ async function run() {
     }
   }
 }
+
+// HTTP server để Render Web Service không bị kill vì "no open ports"
+import http from "node:http";
+const PORT = Number(process.env.PORT || 3000);
+http.createServer((req, res) => {
+  res.writeHead(200, { "content-type": "text/plain" });
+  res.end("ZaleGram OK");
+}).listen(PORT, () => {
+  logBackend("http_server_started", { port: PORT });
+});
 
 initializeRelayState().then(run).catch((err) => {
   console.error(err);

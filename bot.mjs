@@ -366,6 +366,42 @@ function getTopicMapping(topicId) {
   return null;
 }
 
+function recoverRelayBindingsForUser(userId) {
+  const normalizedUserId = String(userId);
+  let recoveredInbox = 0;
+  let recoveredThreads = 0;
+
+  for (const [inboxKey, info] of relayInboxTopics.entries()) {
+    const belongsToUser =
+      inboxKey === normalizedUserId ||
+      inboxKey === `inbox:${normalizedUserId}` ||
+      inboxKey.startsWith(`${normalizedUserId}:`);
+    if (!belongsToUser || !info?.topicId) continue;
+    relayTopicThreads.set(String(info.topicId), {
+      kind: "inbox",
+      userId: normalizedUserId,
+    });
+    recoveredInbox += 1;
+  }
+
+  for (const [threadKey, info] of relayThreadTopics.entries()) {
+    if (String(info?.userId || "") !== normalizedUserId || !info?.topicId) continue;
+    relayTopicThreads.set(String(info.topicId), {
+      kind: "thread",
+      userId: normalizedUserId,
+      threadKey,
+    });
+    recoveredThreads += 1;
+  }
+
+  logBackend("relay_bindings_recovered_for_user", {
+    userId: normalizedUserId,
+    recoveredInbox,
+    recoveredThreads,
+  });
+  return { recoveredInbox, recoveredThreads };
+}
+
 function setInboxTopicInfo(userId, topicInfo) {
   relayInboxTopics.set(String(userId), topicInfo);
   relayTopicThreads.set(String(topicInfo.topicId), {
@@ -497,14 +533,14 @@ function describeZaloContent(content) {
 
 function formatZaloRelayMessage(message, { pendingBind = false } = {}) {
   const isGroup = message.type === ThreadType.Group;
-  const sender = message.data.dName || message.data.uidFrom || "Zalo";
+  const sender = message.isSelf ? "Tôi" : message.data.dName || message.data.uidFrom || "Zalo";
   const body = describeZaloContent(message.data.content);
   let text = "";
   if (isGroup) {
     // In đậm tên người gửi, sau đó là nội dung
     text = `*${sender}*: ${body}`;
   } else {
-    text = pendingBind ? `${sender}\n${body}` : body;
+    text = `${sender}: ${body}`;
   }
   if (pendingBind) text += `\n${REPLAY_BIND_HINT}`;
   return text;
@@ -699,6 +735,7 @@ async function autoRestoreSessions() {
 
   const files = fs.readdirSync(CREDENTIALS_DIR).filter((f) => f.endsWith(".json"));
   logBackend("auto_restore_sessions_start", { count: files.length, files });
+  let relayBindingsRecovered = false;
 
   for (const file of files) {
     const userId = Number(file.replace(".json", ""));
@@ -722,6 +759,8 @@ async function autoRestoreSessions() {
         relayListenerStarted: false,
       };
       sessions.set(userId, session);
+      recoverRelayBindingsForUser(userId);
+      relayBindingsRecovered = true;
       // Không truyền chatId để không gửi thông báo "Đã bật bridge" khi auto-restore
       await ensureRelayBridge(session, userId, null);
       logBackend("auto_restore_session_success", { userId });
@@ -742,6 +781,10 @@ async function autoRestoreSessions() {
         } catch (_) {}
       }
     }
+  }
+
+  if (relayBindingsRecovered) {
+    saveRelayState();
   }
 
   logBackend("auto_restore_sessions_done", { restored: sessions.size });
@@ -937,6 +980,42 @@ async function ensureGroupTopic(userId, message) {
   return { topicInfo, isNew: true };
 }
 
+async function ensureDirectTopic(userId, message) {
+  const threadKey = threadKeyForZaloMessage(userId, message);
+  const existing = getRelayTopicInfo(threadKey);
+  if (existing) return { topicInfo: existing, isNew: false };
+
+  if (!FORUM_CHAT_ID) throw new Error("TELEGRAM_FORUM_CHAT_ID is not configured.");
+
+  const senderName = message.data?.dName || message.data?.uidFrom || message.threadId || "Zalo";
+  const topicName = `Zalo: ${senderName}`.slice(0, 128);
+
+  const createdTopic = await tg("createForumTopic", {
+    chat_id: FORUM_CHAT_ID,
+    name: topicName,
+  });
+
+  const topicInfo = {
+    topicId: createdTopic.message_thread_id,
+    topicName,
+    userId,
+    threadType: message.type,
+    threadId: message.threadId,
+  };
+
+  setRelayTopicInfo(threadKey, topicInfo);
+  logBackend("direct_topic_auto_created", {
+    threadKey,
+    topicId: topicInfo.topicId,
+    topicName,
+    senderId: message.data?.uidFrom || null,
+    senderName: message.data?.dName || null,
+    userId: String(userId),
+  });
+
+  return { topicInfo, isNew: true };
+}
+
 async function recreateBoundTopic(userId, threadKey, previousTopicInfo, message) {
   if (!FORUM_CHAT_ID) throw new Error("TELEGRAM_FORUM_CHAT_ID is not configured.");
 
@@ -1067,7 +1146,6 @@ async function ensureRelayBridge(session, userId, chatId) {
 
   session.api.listener.on("message", async (message) => {
     try {
-      if (message.isSelf) return;
       if (!FORUM_CHAT_ID) {
         console.warn("TELEGRAM_FORUM_CHAT_ID is not configured; skipping Zalo relay.");
         return;
@@ -1077,14 +1155,15 @@ async function ensureRelayBridge(session, userId, chatId) {
       const isGroup = message.type === ThreadType.Group;
 
       let destinationTopicInfo;
-      let pendingBind;
-      let boundTopicInfo = null;
+      let pendingBind = false;
 
       if (isGroup) {
-        // Nhóm Zalo → auto tạo/dùng lại topic riêng theo tên nhóm, không cần /bind
-        const { topicInfo, isNew } = await ensureGroupTopic(userId, message);
+        const boundTopicInfo = getRelayTopicInfo(threadKey);
+        if (boundTopicInfo) refreshRelayTopicMetadata(threadKey, message, userId);
+        const { topicInfo, isNew } = boundTopicInfo
+          ? { topicInfo: boundTopicInfo, isNew: false }
+          : await ensureGroupTopic(userId, message);
         destinationTopicInfo = topicInfo;
-        pendingBind = false;
         if (isNew) {
           await sendForumMessage(topicInfo.topicId,
             `🟢 Topic tự động tạo cho nhóm Zalo: *${topicInfo.topicName}*\nTin nhắn từ nhóm sẽ vào đây. Bạn có thể nhắn vào topic này để gửi sang nhóm Zalo.`,
@@ -1092,11 +1171,18 @@ async function ensureRelayBridge(session, userId, chatId) {
           );
         }
       } else {
-        // Tin cá nhân → flow cũ: inbox + bind
-        boundTopicInfo = getRelayTopicInfo(threadKey);
+        const boundTopicInfo = getRelayTopicInfo(threadKey);
         if (boundTopicInfo) refreshRelayTopicMetadata(threadKey, message, userId);
-        destinationTopicInfo = boundTopicInfo || (await ensureInboxTopic(session, userId, message));
-        pendingBind = !boundTopicInfo;
+        const { topicInfo, isNew } = boundTopicInfo
+          ? { topicInfo: boundTopicInfo, isNew: false }
+          : await ensureDirectTopic(userId, message);
+        destinationTopicInfo = topicInfo;
+        if (isNew) {
+          await sendForumMessage(topicInfo.topicId,
+            `🟢 Topic tự động tạo cho inbox cá nhân: *${topicInfo.topicName}*\nTin nhắn từ cuộc trò chuyện này sẽ vào đây.`,
+            { parse_mode: "Markdown" }
+          );
+        }
       }
       logBackend("zalo_message_relay_start", {
         userId: String(userId),
@@ -1105,7 +1191,7 @@ async function ensureRelayBridge(session, userId, chatId) {
         threadId: message.threadId ?? null,
         senderId: message.data?.uidFrom || null,
         senderName: message.data?.dName || null,
-        bound: !!boundTopicInfo,
+        isSelf: !!message.isSelf,
         destinationTopicId: destinationTopicInfo.topicId,
         hasAttachments: Array.isArray(message.data?.attachments) && message.data.attachments.length > 0,
       });
@@ -1123,51 +1209,26 @@ async function ensureRelayBridge(session, userId, chatId) {
           userId: String(userId),
           threadKey,
           staleTopicId: destinationTopicInfo.topicId,
-          wasBoundTopic: !!boundTopicInfo,
         });
 
+        const boundTopicInfo = getRelayTopicInfo(threadKey);
         if (boundTopicInfo) {
-          try {
-            destinationTopicInfo = await recreateBoundTopic(userId, threadKey, boundTopicInfo, message);
-            pendingBind = false;
-            sentMessage = await sendZaloRelayToTelegramTopic(
-              message,
-              destinationTopicInfo,
-              formatZaloRelayMessage(message, { pendingBind: false })
-            );
-            logBackend("zalo_relay_recreated_topic_success", {
-              userId: String(userId),
-              threadKey,
-              destinationTopicId: destinationTopicInfo.topicId,
-              sentTelegramMessageId: sentMessage?.message_id || null,
-            });
-          } catch (recreateError) {
-            logBackendError("zalo_relay_recreate_topic_failed", recreateError, {
-              userId: String(userId),
-              threadKey,
-              staleTopicId: boundTopicInfo.topicId,
-            });
-            deleteRelayTopicInfo(threadKey, "telegram_message_thread_not_found");
-            destinationTopicInfo = await ensureInboxTopic(session, userId, message);
-            pendingBind = true;
-            sentMessage = await sendZaloRelayToTelegramTopic(
-              message,
-              destinationTopicInfo,
-              formatZaloRelayMessage(message, { pendingBind: true })
-            );
-            logBackend("zalo_relay_fallback_to_inbox", {
-              userId: String(userId),
-              threadKey,
-              destinationTopicId: destinationTopicInfo.topicId,
-              sentTelegramMessageId: sentMessage?.message_id || null,
-            });
-          }
+          destinationTopicInfo = await recreateBoundTopic(userId, threadKey, boundTopicInfo, message);
+          sentMessage = await sendZaloRelayToTelegramTopic(
+            message,
+            destinationTopicInfo,
+            formatZaloRelayMessage(message, { pendingBind: false })
+          );
+          logBackend("zalo_relay_recreated_topic_success", {
+            userId: String(userId),
+            threadKey,
+            destinationTopicId: destinationTopicInfo.topicId,
+            sentTelegramMessageId: sentMessage?.message_id || null,
+          });
         } else if (isGroup) {
-          // Nhóm: xóa entry cũ trong relayThreadTopics và tạo lại topic nhóm
           deleteRelayTopicInfo(threadKey, "telegram_message_thread_not_found");
           const { topicInfo: newGroupTopicInfo } = await ensureGroupTopic(userId, message);
           destinationTopicInfo = newGroupTopicInfo;
-          pendingBind = false;
           sentMessage = await sendZaloRelayToTelegramTopic(
             message,
             destinationTopicInfo,
@@ -1180,16 +1241,15 @@ async function ensureRelayBridge(session, userId, chatId) {
             sentTelegramMessageId: sentMessage?.message_id || null,
           });
         } else {
-          // Inbox cá nhân chưa bind: xóa inbox cũ và tạo lại
-          deleteInboxTopicInfo(inboxKeyForZaloMessage(userId, message), "telegram_message_thread_not_found");
-          destinationTopicInfo = await ensureInboxTopic(session, userId, message);
-          pendingBind = true;
+          deleteRelayTopicInfo(threadKey, "telegram_message_thread_not_found");
+          const { topicInfo: directTopicInfo } = await ensureDirectTopic(userId, message);
+          destinationTopicInfo = directTopicInfo;
           sentMessage = await sendZaloRelayToTelegramTopic(
             message,
             destinationTopicInfo,
-            formatZaloRelayMessage(message, { pendingBind: true })
+            formatZaloRelayMessage(message, { pendingBind: false })
           );
-          logBackend("zalo_relay_fallback_to_inbox", {
+          logBackend("zalo_relay_direct_topic_recreated", {
             userId: String(userId),
             threadKey,
             destinationTopicId: destinationTopicInfo.topicId,
@@ -1228,7 +1288,7 @@ async function ensureRelayBridge(session, userId, chatId) {
 
   if (chatId) {
     if (FORUM_CHAT_ID) {
-      await sendMessage(chatId, "Đã bật bridge Zalo -> Telegram. Tin nhắn chưa bind sẽ vào topic Inbox, sau đó bạn có thể /bind bằng reply để tách topic riêng.");
+  await sendMessage(chatId, "Đã bật bridge Zalo -> Telegram. Bot sẽ tự động bind topic cho từng cuộc trò chuyện cá nhân và từng nhóm.");
     } else {
       await sendMessage(chatId, "Đã đăng nhập Zalo, nhưng chưa cấu hình TELEGRAM_FORUM_CHAT_ID để relay sang Telegram.");
     }
@@ -1263,8 +1323,13 @@ async function ensureSession(userId, chatId) {
     };
 
     sessions.set(userId, session);
+    const recovered = recoverRelayBindingsForUser(userId);
+    saveRelayState();
     await ensureRelayBridge(session, userId, chatId);
-    await sendMessage(chatId, "Đã khôi phục phiên Zalo từ credentials đã lưu.");
+    await sendMessage(
+      chatId,
+      `Đã khôi phục phiên Zalo từ credentials đã lưu.\nBindings đã khôi phục: inbox ${recovered.recoveredInbox}, thread ${recovered.recoveredThreads}.`
+    );
     return session;
   } catch {
     deleteCredentials(userId);
@@ -1346,13 +1411,18 @@ async function handleLogin(userId, chatId) {
     };
 
     sessions.set(userId, session);
+    const recovered = recoverRelayBindingsForUser(userId);
+    saveRelayState();
     await ensureRelayBridge(session, userId, chatId);
 
     if (latestCredentials) {
       saveCredentials(userId, latestCredentials);
     }
 
-    await sendMessage(chatId, "Đăng nhập Zalo thành công (zca-js).\nCredentials đã được lưu để tái sử dụng.");
+    await sendMessage(
+      chatId,
+      `Đăng nhập Zalo thành công (zca-js).\nCredentials đã được lưu để tái sử dụng.\nBindings đã khôi phục: inbox ${recovered.recoveredInbox}, thread ${recovered.recoveredThreads}.`
+    );
   } catch (error) {
     console.error("Login failed:", error);
     await sendMessage(chatId, "Đăng nhập thất bại. Vui lòng chạy /login để thử lại.");
@@ -1369,15 +1439,24 @@ async function handleStatus(userId, chatId) {
     return;
   }
 
-  const topicCount = relayThreadTopics.size;
-  const inboxTopic = getInboxTopicInfo(String(userId));
+  const normalizedUserId = String(userId);
+  const userTopicCount = Array.from(relayThreadTopics.values()).filter(
+    (info) => String(info?.userId || "") === normalizedUserId
+  ).length;
+  const userInboxCount = Array.from(relayInboxTopics.keys()).filter(
+    (inboxKey) =>
+      inboxKey === normalizedUserId ||
+      inboxKey === `inbox:${normalizedUserId}` ||
+      inboxKey.startsWith(`${normalizedUserId}:`)
+  ).length;
   await sendMessage(
     chatId,
-    `Đang đăng nhập Zalo.\nThời điểm tạo phiên: ${session.createdAt}\nInbox topic: ${inboxTopic?.topicId || "chưa tạo"}\nForum topics đã map: ${topicCount}`
+    `Đang đăng nhập Zalo.\nThời điểm tạo phiên: ${session.createdAt}\nInbox topic đã map: ${userInboxCount}\nForum topics đã map: ${userTopicCount}`
   );
 }
 
 async function handleLogout(userId, chatId) {
+  const normalizedUserId = String(userId);
   const session = sessions.get(userId);
   if (session?.api?.listener?.stop) {
     try {
@@ -1387,18 +1466,67 @@ async function handleLogout(userId, chatId) {
     }
   }
 
-  // Chỉ xóa session đang chạy.
-  // KHÔNG xóa relayThreadTopics / relayTopicThreads / relayInboxTopics / relayMessageIndex —
-  // - Topic binding giữ lại để sau login lại tin nhắn vẫn vào đúng topic cũ
-  // - Message index giữ lại để user vẫn có thể /bind tin nhắn cũ chưa bind sau khi login lại
+  const topicIdsToDelete = new Set();
+  let removedInbox = 0;
+  let removedThreads = 0;
+  let removedMessageIndexes = 0;
+
+  for (const [inboxKey, info] of relayInboxTopics.entries()) {
+    const belongsToUser =
+      inboxKey === normalizedUserId ||
+      inboxKey === `inbox:${normalizedUserId}` ||
+      inboxKey.startsWith(`${normalizedUserId}:`);
+    if (!belongsToUser) continue;
+    if (info?.topicId) topicIdsToDelete.add(String(info.topicId));
+    relayInboxTopics.delete(inboxKey);
+    removedInbox += 1;
+  }
+
+  for (const [threadKey, info] of relayThreadTopics.entries()) {
+    if (String(info?.userId || "") !== normalizedUserId) continue;
+    if (info?.topicId) topicIdsToDelete.add(String(info.topicId));
+    relayThreadTopics.delete(threadKey);
+    removedThreads += 1;
+  }
+
+  for (const [messageId, info] of relayMessageIndex.entries()) {
+    if (String(info?.userId || "") !== normalizedUserId) continue;
+    relayMessageIndex.delete(messageId);
+    removedMessageIndexes += 1;
+  }
+
+  for (const topicId of topicIdsToDelete) {
+    relayTopicThreads.delete(String(topicId));
+    if (FORUM_CHAT_ID) {
+      try {
+        await tg("deleteForumTopic", {
+          chat_id: FORUM_CHAT_ID,
+          message_thread_id: Number(topicId),
+        });
+      } catch (error) {
+        logBackendError("logout_delete_forum_topic_failed", error, {
+          userId: normalizedUserId,
+          topicId,
+        });
+      }
+    }
+  }
+
   sessions.delete(userId);
 
+  logBackend("logout_cleanup_done", {
+    userId: normalizedUserId,
+    removedInbox,
+    removedThreads,
+    removedMessageIndexes,
+    deletedTopics: topicIdsToDelete.size,
+  });
   saveRelayState();
   deleteCredentials(userId);
   await sendMessage(
     chatId,
     "Đã logout và xóa credentials đã lưu.\n" +
-    "ℹ️ Các topic bind đã thiết lập vẫn được giữ nguyên — sau khi /login lại, tin nhắn sẽ tự động đi vào đúng topic cũ."
+    `Đã xóa ${topicIdsToDelete.size} topic Telegram đã bind của tài khoản này.`
   );
 }
 

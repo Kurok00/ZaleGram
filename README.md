@@ -14,9 +14,9 @@ Telegram bot bridge để đăng nhập/đăng xuất Zalo bằng **zca-js** (AP
 - `/start`: hiển thị hướng dẫn nhanh.
 - `/login`: đăng nhập Zalo bằng QR theo luồng chuẩn `zca-js`.
 - `/status`: kiểm tra trạng thái phiên hiện tại.
-- `/logout`: xóa phiên đăng nhập + credentials đã lưu.
+- `/logout`: xóa phiên đăng nhập + credentials đã lưu + xóa toàn bộ topic đã bind của user đó.
 - `/recover_topics`: tạo lại toàn bộ forum topics đã map từ relay state hiện có.
-- Relay Zalo -> Telegram qua forum topics, với luồng Inbox + `/bind` để tách topic riêng cho từng người gửi.
+- Relay Zalo -> Telegram qua forum topics, tự động bind topic riêng cho từng cuộc chat cá nhân và từng group.
 - Tự động recreate/rebind topic đã bind khi Telegram xoá topic cũ.
 - Tự động ping URL Render mỗi 9 phút để giữ service free sống.
 
@@ -58,6 +58,8 @@ npm start
 ## Ghi chú relay forum topic
 
 - Cấu hình `TELEGRAM_FORUM_CHAT_ID` bằng numeric chat ID của forum supergroup đã bật Topics.
-- Tin nhắn Zalo mới sẽ được chuyển vào topic Inbox trước.
-- Trong topic Inbox, reply `/bind` vào chính tin nhắn Zalo muốn tách riêng để bot tạo topic mới và bind sender đó vào topic mới.
-- Sau khi bind, các tin nhắn tiếp theo từ sender đó sẽ đi thẳng vào topic riêng.
+- Tin nhắn Zalo sẽ được tự động map vào topic theo từng cuộc trò chuyện:
+  - Inbox cá nhân: mỗi cuộc chat cá nhân có topic riêng.
+  - Group: mỗi group có topic riêng.
+- Nội dung relay hiển thị cả tin của người gửi và tin self (`Tôi`) để theo dõi hội thoại hai chiều trong cùng topic.
+- `/bind` vẫn hỗ trợ cho các luồng Inbox cũ đã tồn tại từ state trước đó.

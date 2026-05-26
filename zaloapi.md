@@ -44,7 +44,7 @@ session.api.listener.on("message", async (message) => {
 session.api.listener.start({ retryOnClose: true });
 ```
 
-Bot bỏ qua tin nhắn tự gửi bằng `message.isSelf`. Tin nhắn còn lại được map theo key:
+Bot relay cả tin nhắn từ người gửi và tin nhắn tự gửi (`message.isSelf`) vào cùng topic để giữ ngữ cảnh hội thoại. Mỗi thread được map theo key:
 
 ```text
 <telegram_user_id>:<zalo_thread_type>:<zalo_thread_id>
@@ -59,9 +59,10 @@ Bot cần `TELEGRAM_FORUM_CHAT_ID` trỏ tới forum supergroup đã bật Topic
 Luồng relay:
 
 1. Nếu Zalo thread đã được bind, bot gửi tin vào topic riêng đã lưu trong `relay-state.json`.
-2. Nếu chưa bind, bot tạo hoặc dùng Inbox topic của user.
-3. Tin nhắn trong Inbox có hint yêu cầu reply `/bind`.
-4. Khi admin reply `/bind` vào tin Zalo trong Inbox, bot tạo topic mới và lưu liên kết thread Zalo -> topic Telegram.
+2. Nếu chưa bind:
+   - Thread cá nhân: bot tự tạo topic `Zalo: <tên người gửi>` và bind ngay.
+   - Thread group: bot tự tạo topic `Nhóm: <tên nhóm>` và bind ngay.
+3. `/bind` vẫn được giữ để tương thích các Inbox topic cũ.
 
 State relay gồm:
 

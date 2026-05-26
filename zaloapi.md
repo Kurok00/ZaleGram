@@ -63,10 +63,12 @@ Luồng relay:
    - Thread cá nhân: bot tự tạo topic `Zalo: <tên người gửi>` và bind ngay.
    - Thread group: bot tự tạo topic `Nhóm: <tên nhóm>` và bind ngay.
 3. `/bind` vẫn được giữ để tương thích các Inbox topic cũ.
+4. `/friends` mở topic `Friend List`, lấy toàn bộ bạn bè từ `getAllFriends()`, rồi hiển thị nút chọn để mở hoặc tái sử dụng topic chat direct cho từng friend.
 
 State relay gồm:
 
 - `inboxes`: topic Inbox theo Telegram user.
+- `friendLists`: topic `Friend List` theo Telegram user.
 - `threads`: topic riêng theo Zalo thread.
 - `messages`: index tạm để biết tin Inbox nào tương ứng với Zalo sender nào khi xử lý `/bind`.
 

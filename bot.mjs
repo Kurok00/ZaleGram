@@ -865,10 +865,50 @@ async function sendZaloRelayToTelegramTopic(message, destinationTopicInfo, capti
   return sendForumMessage(destinationTopicInfo.topicId, caption);
 }
 
+// Tạo hoặc lấy topic Telegram cho nhóm Zalo (auto-bind theo tên nhóm)
+async function ensureGroupTopic(userId, message) {
+  const threadKey = threadKeyForZaloMessage(userId, message);
+
+  // Đã có topic cho nhóm này → dùng lại
+  const existing = getRelayTopicInfo(threadKey);
+  if (existing) return { topicInfo: existing, isNew: false };
+
+  if (!FORUM_CHAT_ID) throw new Error("TELEGRAM_FORUM_CHAT_ID is not configured.");
+
+  // Tên nhóm Zalo: ưu tiên groupName, fallback về dName
+  const groupName = message.data?.groupName || message.data?.dName || message.threadId || "Nhóm Zalo";
+  const topicName = `Nhóm: ${groupName}`.slice(0, 128);
+
+  const createdTopic = await tg("createForumTopic", {
+    chat_id: FORUM_CHAT_ID,
+    name: topicName,
+    icon_color: 0x6FB9F0, // xanh dương để phân biệt với inbox cá nhân
+  });
+
+  const topicInfo = {
+    topicId: createdTopic.message_thread_id,
+    topicName,
+    userId,
+    threadType: message.type,
+    threadId: message.threadId,
+  };
+
+  setRelayTopicInfo(threadKey, topicInfo);
+  logBackend("group_topic_auto_created", {
+    threadKey,
+    topicId: topicInfo.topicId,
+    topicName,
+    groupId: message.threadId,
+    userId: String(userId),
+  });
+
+  return { topicInfo, isNew: true };
+}
+
 async function ensureRelayBridge(session, userId, chatId) {
   if (!session || session.relayListenerStarted || !session.api?.listener) return;
 
-  // Impostare subito il flag per prevenire race condition (doppia registrazione del listener)
+  // Set flag immediately to prevent race condition
   session.relayListenerStarted = true;
 
   session.api.listener.on("message", async (message) => {
@@ -880,10 +920,30 @@ async function ensureRelayBridge(session, userId, chatId) {
       }
 
       const threadKey = threadKeyForZaloMessage(userId, message);
-      const boundTopicInfo = getRelayTopicInfo(threadKey);
-      if (boundTopicInfo) refreshRelayTopicMetadata(threadKey, message, userId);
-      let destinationTopicInfo = boundTopicInfo || (await ensureInboxTopic(session, userId, message));
-      let pendingBind = !boundTopicInfo;
+      const isGroup = message.type === ThreadType.Group;
+
+      let destinationTopicInfo;
+      let pendingBind;
+      let boundTopicInfo = null;
+
+      if (isGroup) {
+        // Nhóm Zalo → auto tạo/dùng lại topic riêng theo tên nhóm, không cần /bind
+        const { topicInfo, isNew } = await ensureGroupTopic(userId, message);
+        destinationTopicInfo = topicInfo;
+        pendingBind = false;
+        if (isNew) {
+          await sendForumMessage(topicInfo.topicId,
+            `🟢 Topic tự động tạo cho nhóm Zalo: *${topicInfo.topicName}*\nTin nhắn từ nhóm sẽ vào đây. Bạn có thể nhắn vào topic này để gửi sang nhóm Zalo.`,
+            { parse_mode: "Markdown" }
+          );
+        }
+      } else {
+        // Tin cá nhân → flow cũ: inbox + bind
+        boundTopicInfo = getRelayTopicInfo(threadKey);
+        if (boundTopicInfo) refreshRelayTopicMetadata(threadKey, message, userId);
+        destinationTopicInfo = boundTopicInfo || (await ensureInboxTopic(session, userId, message));
+        pendingBind = !boundTopicInfo;
+      }
       logBackend("zalo_message_relay_start", {
         userId: String(userId),
         threadKey,
@@ -1010,18 +1070,6 @@ async function ensureSession(userId, chatId) {
   }
 }
 
-async function handleStart(chatId) {
-  await sendMessage(
-    chatId,
-    "Xin chào!\n" +
-      "Dùng các lệnh:\n" +
-      "/login - Đăng nhập Zalo bằng QR theo cách zca-js\n" +
-      "/status - Kiểm tra trạng thái phiên\n" +
-      "/logout - Xóa phiên đăng nhập\n" +
-      "Nếu đã cấu hình TELEGRAM_FORUM_CHAT_ID, tin nhắn chưa bind sẽ vào topic Inbox. Reply /bind vào tin nhắn đó để tách topic riêng."
-  );
-}
-
 // Lock chống duplicate login cross-process: lưu timestamp bắt đầu login
 // Nếu 2 process cùng chạy, process sau sẽ thấy QR đã được gửi gần đây và bỏ qua
 const loginStartedAt = new Map();
@@ -1134,18 +1182,11 @@ async function handleLogout(userId, chatId) {
     }
   }
 
-  // Chỉ xóa session đang chạy và các pending message chưa bind.
-  // KHÔNG xóa relayThreadTopics / relayTopicThreads / relayInboxTopics —
-  // các topic binding này cần được giữ lại để sau khi login lại,
-  // tin nhắn Zalo vẫn tự động đi vào đúng topic Telegram đã bind trước đó.
+  // Chỉ xóa session đang chạy.
+  // KHÔNG xóa relayThreadTopics / relayTopicThreads / relayInboxTopics / relayMessageIndex —
+  // - Topic binding giữ lại để sau login lại tin nhắn vẫn vào đúng topic cũ
+  // - Message index giữ lại để user vẫn có thể /bind tin nhắn cũ chưa bind sau khi login lại
   sessions.delete(userId);
-
-  // Xóa các pending message index của user này (chưa bind, không còn cần thiết)
-  for (const [messageId, info] of relayMessageIndex.entries()) {
-    if (String(info.userId) === String(userId)) {
-      relayMessageIndex.delete(messageId);
-    }
-  }
 
   saveRelayState();
   deleteCredentials(userId);
@@ -1406,12 +1447,23 @@ async function handleTelegramForumMessage(message) {
   // Hàm lấy URL public của file trên Telegram CDN (dùng cho video)
   async function getTelegramFileUrl(fileObj) {
     let fileId = null;
+    let fileSize = 0;
     if (Array.isArray(fileObj)) {
-      fileId = fileObj[fileObj.length - 1].file_id;
+      const largest = fileObj[fileObj.length - 1];
+      fileId = largest.file_id;
+      fileSize = largest.file_size || 0;
     } else if (fileObj?.file_id) {
       fileId = fileObj.file_id;
+      fileSize = fileObj.file_size || 0;
     }
     if (!fileId) return null;
+
+    // Telegram getFile chỉ hoạt động với file ≤ 20MB
+    if (fileSize > 20 * 1024 * 1024) {
+      logBackend("telegram_file_too_large_for_getfile", { fileId, fileSize });
+      return { tooLarge: true, fileSize };
+    }
+
     const fileInfo = await tg("getFile", { file_id: fileId });
     if (!fileInfo?.file_path) return null;
     return `https://api.telegram.org/file/bot${TELEGRAM_BOT_TOKEN}/${fileInfo.file_path}`;
@@ -1419,8 +1471,11 @@ async function handleTelegramForumMessage(message) {
 
   // Hàm tải file từ Telegram về disk tạm (dùng cho ảnh, document)
   async function downloadTelegramFile(fileObj, originalNameFallback) {
-    const url = await getTelegramFileUrl(fileObj);
-    if (!url) return null;
+    const result = await getTelegramFileUrl(fileObj);
+    if (!result) return null;
+    if (result?.tooLarge) return { tooLarge: true, fileSize: result.fileSize };
+
+    const url = result;
     const res = await fetch(url);
     if (!res.ok) return null;
     const buf = Buffer.from(await res.arrayBuffer());
@@ -1440,11 +1495,19 @@ async function handleTelegramForumMessage(message) {
     try {
       // --- VIDEO: dùng api.sendVideo với URL trực tiếp từ Telegram CDN ---
       if (message.video) {
-        const videoUrl = await getTelegramFileUrl(message.video);
-        if (!videoUrl) {
+        const videoResult = await getTelegramFileUrl(message.video);
+        if (!videoResult) {
           await sendForumMessage(topicId, "Không thể lấy URL video từ Telegram.");
           return;
         }
+        if (videoResult?.tooLarge) {
+          const sizeMB = (videoResult.fileSize / 1024 / 1024).toFixed(1);
+          await sendForumMessage(topicId,
+            `⚠️ Video quá lớn (${sizeMB}MB). Telegram chỉ cho phép chuyển file ≤ 20MB. Hãy nén video hoặc dùng link chia sẻ.`
+          );
+          return;
+        }
+        const videoUrl = videoResult;
 
         // Thumbnail: dùng thumb nếu có, fallback về videoUrl
         const thumbUrl = message.video.thumb?.file_id
@@ -1484,6 +1547,15 @@ async function handleTelegramForumMessage(message) {
         tmpPath = await downloadTelegramFile(message.photo, "photo.jpg");
       } else if (message.document) {
         tmpPath = await downloadTelegramFile(message.document, message.document.file_name || "file.bin");
+      }
+
+      // File quá lớn (>20MB) → Telegram không cho tải, báo lỗi thân thiện
+      if (tmpPath?.tooLarge) {
+        const sizeMB = (tmpPath.fileSize / 1024 / 1024).toFixed(1);
+        await sendForumMessage(topicId,
+          `⚠️ File quá lớn (${sizeMB}MB) để chuyển qua Zalo. Giới hạn là 20MB. Hãy nén hoặc gửi link thay thế.`
+        );
+        return;
       }
 
       logBackend("telegram_media_download_done", {
@@ -1564,6 +1636,56 @@ async function handleTelegramForumMessage(message) {
   }
 }
 
+async function handleHelp(chatId) {
+  const text =
+    "🤖 *ZaleGram — Danh sách lệnh*\n\n" +
+    "Chọn lệnh bên dưới hoặc gõ trực tiếp:";
+
+  const keyboard = {
+    inline_keyboard: [
+      [
+        { text: "🔐 Đăng nhập Zalo", callback_data: "cmd_login" },
+        { text: "📊 Trạng thái", callback_data: "cmd_status" },
+      ],
+      [
+        { text: "🚪 Đăng xuất", callback_data: "cmd_logout" },
+        { text: "❤️ Health check", callback_data: "cmd_health" },
+      ],
+      [
+        { text: "ℹ️ Thông tin bot", callback_data: "cmd_info" },
+        { text: "🐛 Debug state", callback_data: "cmd_debug" },
+      ],
+    ],
+  };
+
+  await tg("sendMessage", {
+    chat_id: chatId,
+    text,
+    parse_mode: "Markdown",
+    reply_markup: keyboard,
+  });
+}
+
+async function handleCallbackQuery(query) {
+  const chatId = query?.message?.chat?.id;
+  const userId = query?.from?.id;
+  const data = query?.data || "";
+
+  await tg("answerCallbackQuery", { callback_query_id: query.id }).catch(() => {});
+
+  if (!chatId || !userId) return;
+
+  if (data === "cmd_login") return handleLogin(userId, chatId);
+  if (data === "cmd_status") return handleStatus(userId, chatId);
+  if (data === "cmd_logout") return handleLogout(userId, chatId);
+  if (data === "cmd_health") return sendMessage(chatId, "✅ Bot is running!");
+  if (data === "cmd_debug") return handleDebugState(chatId);
+  if (data === "cmd_info") {
+    const uptime = process.uptime();
+    return sendMessage(chatId, `Bot version: 1.0.0\nUptime: ${Math.floor(uptime)}s`);
+  }
+}
+
 async function handleTelegramMessage(message) {
   const text = (message?.text || "").trim();
   const chatId = message?.chat?.id;
@@ -1582,16 +1704,11 @@ async function handleTelegramMessage(message) {
     hasMedia: !!(message.photo || message.video || message.document),
   });
 
-  if (text === "/debug_state") {
-    handleDebugState(chatId);
-    return;
-  }
-
+  // Forum chat: route vào topic handler
   if (FORUM_CHAT_ID && chatId === FORUM_CHAT_ID) {
     if (message?.message_thread_id) {
       return handleTelegramForumMessage(message);
     }
-
     if (text.startsWith("/bind")) {
       logBackend("bind_command_general_topic_route", {
         chatId,
@@ -1606,20 +1723,16 @@ async function handleTelegramMessage(message) {
     }
   }
 
-  if (text.startsWith("/start")) return handleStart(chatId);
+  // Global commands
+  if (text.startsWith("/help") || text.startsWith("/start")) return handleHelp(chatId);
   if (text.startsWith("/login")) return handleLogin(userId, chatId);
   if (text.startsWith("/status")) return handleStatus(userId, chatId);
   if (text.startsWith("/logout")) return handleLogout(userId, chatId);
-
-  // Lệnh quản lý backend server
-  if (text.startsWith("/health")) {
-    await sendMessage(chatId, "✅ Bot is running!");
-    return;
-  }
+  if (text === "/debug_state") return handleDebugState(chatId);
+  if (text.startsWith("/health")) return sendMessage(chatId, "✅ Bot is running!");
   if (text.startsWith("/info")) {
     const uptime = process.uptime();
-    await sendMessage(chatId, `Bot version: 1.0.0\nUptime: ${Math.floor(uptime)}s`);
-    return;
+    return sendMessage(chatId, `Bot version: 1.0.0\nUptime: ${Math.floor(uptime)}s`);
   }
 
   if (text) {
@@ -1651,14 +1764,15 @@ async function run() {
       const updates = await tg("getUpdates", {
         offset,
         timeout: 30,
-        allowed_updates: ["message"],
+        allowed_updates: ["message", "callback_query"],
       });
 
       for (const upd of updates) {
         offset = upd.update_id + 1;
         if (upd.message) {
-          // no-await-in-loop intentionally to keep command order per update
           await handleTelegramMessage(upd.message);
+        } else if (upd.callback_query) {
+          await handleCallbackQuery(upd.callback_query);
         }
       }
     } catch (error) {

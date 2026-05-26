@@ -378,8 +378,27 @@ function deleteCredentials(userId) {
   if (fs.existsSync(p)) fs.unlinkSync(p);
 }
 
+function resolvedThreadIdForZaloMessage(message) {
+  const type = Number(message?.type);
+  if (type === Number(ThreadType.User)) {
+    const uidFrom = String(message?.data?.uidFrom || "");
+    const uidTo = String(message?.data?.uidTo || "");
+    const rawThreadId = String(message?.threadId || "");
+
+    // Outgoing personal message can carry threadId as own uid; prefer recipient uid.
+    if (uidTo && (message?.isSelf || rawThreadId === uidFrom)) {
+      return uidTo;
+    }
+
+    return rawThreadId || uidTo || uidFrom || "";
+  }
+
+  return String(message?.threadId || "");
+}
+
 function threadKeyForZaloMessage(userId, message) {
-  return `${userId}:${message.type}:${message.threadId}`;
+  const threadId = resolvedThreadIdForZaloMessage(message);
+  return `${userId}:${message.type}:${threadId}`;
 }
 
 function groupNameCacheKey(userId, groupId) {
@@ -724,11 +743,13 @@ function refreshRelayTopicMetadata(threadKey, message, userId) {
   const topicInfo = getRelayTopicInfo(threadKey);
   if (!topicInfo) return;
 
+  const normalizedThreadId = resolvedThreadIdForZaloMessage(message) || message.threadId;
+
   const nextInfo = {
     ...topicInfo,
     userId: topicInfo.userId ?? userId,
     threadType: topicInfo.threadType ?? message.type,
-    threadId: topicInfo.threadId ?? message.threadId,
+    threadId: topicInfo.threadId ?? normalizedThreadId,
   };
 
   if (
@@ -886,6 +907,14 @@ function friendDisplayName(friend) {
     String(friend?.displayName || friend?.zaloName || friend?.username || friend?.phoneNumber || friend?.userId || "Bạn bè")
       .trim() || "Bạn bè"
   );
+}
+
+function normalizeSearchText(value) {
+  return String(value || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .trim();
 }
 
 function friendTopicName(friend) {
@@ -1109,6 +1138,171 @@ async function handleFriendListCommand(userId, chatId, page = 0, sourceMessage =
     });
     await sendMessage(chatId, `Không thể mở Friend List: ${error?.message || error}`);
   }
+}
+
+async function handleFriendSearchCommand(userId, chatId, keyword, sourceMessage = null) {
+  const cleanedKeyword = String(keyword || "").trim();
+  if (!cleanedKeyword) {
+    await sendMessage(chatId, "Cách dùng: /friend <từ_khoá>. Ví dụ: /friend vi");
+    return;
+  }
+
+  const session = await ensureSession(userId, chatId);
+  if (!session) {
+    await sendMessage(chatId, "⚠️ Bạn chưa đăng nhập Zalo. Dùng /login để đăng nhập bằng QR.");
+    return;
+  }
+
+  const needle = normalizeSearchText(cleanedKeyword);
+  const friends = await fetchAllFriends(session);
+  const matched = friends
+    .filter((friend) => {
+      const haystack = normalizeSearchText(
+        `${friendDisplayName(friend)} ${friend?.zaloName || ""} ${friend?.username || ""} ${friend?.phoneNumber || ""} ${friend?.userId || ""}`
+      );
+      return haystack.includes(needle);
+    })
+    .slice(0, 30);
+
+  const { topicInfo } = await ensureFriendListTopic(session, userId);
+
+  if (matched.length === 0) {
+    await sendForumMessage(topicInfo.topicId, `Không tìm thấy bạn bè nào với từ khoá: ${cleanedKeyword}`);
+    return;
+  }
+
+  const inlineKeyboard = [];
+  for (let index = 0; index < matched.length; index += 2) {
+    const left = matched[index];
+    const right = matched[index + 1] || null;
+    const row = [
+      {
+        text: friendDisplayName(left),
+        callback_data: `friend_open:${String(userId)}:${String(left.userId)}`,
+      },
+    ];
+    if (right) {
+      row.push({
+        text: friendDisplayName(right),
+        callback_data: `friend_open:${String(userId)}:${String(right.userId)}`,
+      });
+    }
+    inlineKeyboard.push(row);
+  }
+  inlineKeyboard.push([{ text: "🔄 Mở Friend List đầy đủ", callback_data: `friend_refresh:${String(userId)}:0` }]);
+
+  const preview = matched
+    .slice(0, 10)
+    .map((friend, idx) => `${idx + 1}. ${friendDisplayName(friend)} (${friend.userId})`)
+    .join("\n");
+
+  await sendForumMessage(topicInfo.topicId, `🔎 Kết quả /friend ${cleanedKeyword}\nTìm thấy: ${matched.length}\n\n${preview}`, {
+    reply_markup: { inline_keyboard: inlineKeyboard },
+  });
+
+  if (sourceMessage?.message_thread_id && chatId === FORUM_CHAT_ID) {
+    const sourceTopicMapping = getTopicMapping(sourceMessage.message_thread_id);
+    if (sourceTopicMapping?.kind !== "friend_list") {
+      await sendForumMessage(sourceMessage.message_thread_id, "Đã mở kết quả tìm bạn trong Friend List topic.");
+    }
+  }
+}
+
+function rebuildTopicMappings() {
+  relayTopicThreads.clear();
+
+  for (const [userId, info] of relayInboxTopics.entries()) {
+    if (!info?.topicId) continue;
+    relayTopicThreads.set(String(info.topicId), { kind: "inbox", userId: String(userId) });
+  }
+
+  for (const [userId, info] of relayFriendListTopics.entries()) {
+    if (!info?.topicId) continue;
+    relayTopicThreads.set(String(info.topicId), {
+      kind: "friend_list",
+      userId: String(userId),
+      threadKey: threadKeyForFriendList(userId),
+    });
+  }
+
+  for (const [threadKey, info] of relayThreadTopics.entries()) {
+    if (!info?.topicId) continue;
+    relayTopicThreads.set(String(info.topicId), {
+      kind: info.kind || "thread",
+      userId: String(info.userId || ""),
+      threadKey,
+    });
+  }
+}
+
+async function cleanupDuplicateRelayTopics(mode = "strict") {
+  const buckets = new Map();
+  const removed = [];
+
+  for (const [threadKey, info] of relayThreadTopics.entries()) {
+    if (!info?.topicId) continue;
+    const strictKey = `${String(info.userId || "")}:${String(info.threadType || "")}:${String(info.threadId || "")}:${String(info.kind || "thread")}`;
+    const nameKey = `${String(info.userId || "")}:${String(info.kind || "thread")}:${String(info.topicName || "")}`;
+    const bucketKey = mode === "name" ? nameKey : strictKey;
+    if (!buckets.has(bucketKey)) buckets.set(bucketKey, []);
+    buckets.get(bucketKey).push({ threadKey, info });
+  }
+
+  const keptTopicIds = new Set();
+
+  for (const entries of buckets.values()) {
+    if (entries.length <= 1) {
+      if (entries[0]?.info?.topicId) keptTopicIds.add(String(entries[0].info.topicId));
+      continue;
+    }
+
+    entries.sort((a, b) => Number(b.info.topicId || 0) - Number(a.info.topicId || 0));
+    const keep = entries[0];
+    keptTopicIds.add(String(keep.info.topicId));
+
+    for (const loser of entries.slice(1)) {
+      relayThreadTopics.delete(loser.threadKey);
+      removed.push({
+        threadKey: loser.threadKey,
+        topicId: String(loser.info.topicId),
+        topicName: loser.info.topicName || null,
+      });
+    }
+  }
+
+  rebuildTopicMappings();
+  saveRelayState();
+
+  let deletedTelegramTopics = 0;
+  for (const item of removed) {
+    const shouldDeleteTopic = !keptTopicIds.has(item.topicId);
+    if (!shouldDeleteTopic || !FORUM_CHAT_ID) continue;
+    try {
+      await tg("deleteForumTopic", {
+        chat_id: FORUM_CHAT_ID,
+        message_thread_id: Number(item.topicId),
+      });
+      deletedTelegramTopics += 1;
+    } catch (error) {
+      logBackendError("filter_delete_forum_topic_failed", error, {
+        topicId: item.topicId,
+        threadKey: item.threadKey,
+      });
+    }
+  }
+
+  try {
+    await backupRelayStateToTelegram();
+  } catch (error) {
+    logBackendError("filter_topics_backup_failed", error, { mode });
+  }
+
+  return {
+    mode,
+    removedMappings: removed.length,
+    deletedTelegramTopics,
+    removed,
+  };
 }
 
 async function syncGroupTopicName(session, userId, message, topicInfo) {
@@ -1595,7 +1789,13 @@ async function ensureDirectTopic(userId, message) {
 
   if (!FORUM_CHAT_ID) throw new Error("TELEGRAM_FORUM_CHAT_ID is not configured.");
 
-  const senderName = message.data?.dName || message.data?.uidFrom || message.threadId || "Zalo";
+  const directThreadId = resolvedThreadIdForZaloMessage(message);
+  const senderName =
+    (message.isSelf
+      ? message.data?.toName || message.data?.uidTo
+      : message.data?.dName || message.data?.uidFrom) ||
+    directThreadId ||
+    "Zalo";
   const topicName = `Zalo: ${senderName}`.slice(0, 128);
 
   const createdTopic = await tg("createForumTopic", {
@@ -1608,7 +1808,7 @@ async function ensureDirectTopic(userId, message) {
     topicName,
     userId,
     threadType: message.type,
-    threadId: message.threadId,
+    threadId: directThreadId,
   };
 
   setRelayTopicInfo(threadKey, topicInfo);
@@ -1616,7 +1816,7 @@ async function ensureDirectTopic(userId, message) {
     threadKey,
     topicId: topicInfo.topicId,
     topicName,
-    senderId: message.data?.uidFrom || null,
+    senderId: directThreadId || message.data?.uidFrom || null,
     senderName: message.data?.dName || null,
     userId: String(userId),
   });
@@ -1772,6 +1972,7 @@ async function ensureRelayBridge(session, userId, chatId) {
       }
 
       const threadKey = threadKeyForZaloMessage(userId, message);
+      const normalizedThreadId = resolvedThreadIdForZaloMessage(message);
       const isGroup = message.type === ThreadType.Group;
 
       let destinationTopicInfo;
@@ -1810,7 +2011,7 @@ async function ensureRelayBridge(session, userId, chatId) {
         userId: String(userId),
         threadKey,
         threadType: message.type ?? null,
-        threadId: message.threadId ?? null,
+        threadId: normalizedThreadId || message.threadId || null,
         senderId: message.data?.uidFrom || null,
         senderName: message.data?.dName || null,
         isSelf: !!message.isSelf,
@@ -1888,7 +2089,7 @@ async function ensureRelayBridge(session, userId, chatId) {
           userId,
           threadKey,
           threadType: message.type,
-          threadId: message.threadId,
+          threadId: normalizedThreadId || message.threadId,
           senderId: message.data?.uidFrom || null,
           senderName: message.data?.dName || null,
         });
@@ -2188,6 +2389,25 @@ function parseFriendCommand(text) {
   return Number.isFinite(page) && page >= 0 ? page : 0;
 }
 
+function parseFriendSearchCommand(text) {
+  const trimmed = (text || "").trim();
+  if (!trimmed.toLowerCase().startsWith("/friend")) return null;
+  if (trimmed.toLowerCase().startsWith("/friends")) return null;
+
+  const rest = trimmed.slice(7).trim();
+  return rest || "";
+}
+
+function parseFilterCommand(text) {
+  const trimmed = (text || "").trim();
+  if (!trimmed.toLowerCase().startsWith("/filter")) return null;
+
+  const rest = trimmed.slice(7).trim().toLowerCase();
+  return {
+    mode: rest === "name" ? "name" : "strict",
+  };
+}
+
 function handleDebugState(chatId) {
   const threadsCount = relayThreadTopics.size;
   const topicsCount = relayTopicThreads.size;
@@ -2369,8 +2589,24 @@ async function handleTelegramForumMessage(message) {
 
   const hasMedia = !!(message.photo || message.video || message.document);
   const friendCommandPage = parseFriendCommand(text);
+  const friendSearchKeyword = parseFriendSearchCommand(text);
+  const filterCommand = parseFilterCommand(text);
   if (text.startsWith("/friends")) {
     await handleFriendListCommand(message?.from?.id, chatId, friendCommandPage, message);
+    return;
+  }
+
+  if (text.startsWith("/friend") && !text.startsWith("/friends")) {
+    await handleFriendSearchCommand(message?.from?.id, chatId, friendSearchKeyword, message);
+    return;
+  }
+
+  if (text.startsWith("/filter")) {
+    const result = await cleanupDuplicateRelayTopics(filterCommand?.mode || "strict");
+    await sendForumMessage(
+      topicId,
+      `🧹 /filter (${result.mode}) hoàn tất.\nMappings đã xoá: ${result.removedMappings}\nForum topics đã xoá: ${result.deletedTelegramTopics}`
+    );
     return;
   }
 
@@ -2637,6 +2873,8 @@ async function handleHelp(chatId) {
     "🤖 *ZaleGram — Danh sách lệnh*\n\n" +
     "Chọn lệnh bên dưới hoặc gõ trực tiếp:\n" +
     "/friends: mở Friend List topic để chọn bạn bè.\n" +
+    "/friend <keyword>: tìm bạn theo từ khoá, ví dụ /friend vi.\n" +
+    "/filter [name]: dọn mapping/topic trùng (mặc định strict).\n" +
     "/recover_topics: tạo lại các forum topic đã map.";
 
   const keyboard = {
@@ -2809,6 +3047,18 @@ async function handleTelegramMessage(message) {
   if (text.startsWith("/friends")) {
     const page = parseFriendCommand(text);
     return handleFriendListCommand(userId, chatId, page);
+  }
+  if (text.startsWith("/friend") && !text.startsWith("/friends")) {
+    const keyword = parseFriendSearchCommand(text);
+    return handleFriendSearchCommand(userId, chatId, keyword);
+  }
+  if (text.startsWith("/filter")) {
+    const options = parseFilterCommand(text);
+    const result = await cleanupDuplicateRelayTopics(options?.mode || "strict");
+    return sendMessage(
+      chatId,
+      `🧹 /filter (${result.mode}) hoàn tất.\nMappings đã xoá: ${result.removedMappings}\nForum topics đã xoá: ${result.deletedTelegramTopics}`
+    );
   }
   if (text.startsWith("/recover_topics")) {
     try {

@@ -978,6 +978,87 @@ async function recreateBoundTopic(userId, threadKey, previousTopicInfo, message)
   return nextTopicInfo;
 }
 
+async function recoverMappedForumTopics() {
+  if (!FORUM_CHAT_ID) {
+    throw new Error("TELEGRAM_FORUM_CHAT_ID is not configured.");
+  }
+
+  let recoveredInbox = 0;
+  let recoveredThreads = 0;
+  const failed = [];
+
+  for (const [inboxKey, info] of relayInboxTopics.entries()) {
+    try {
+      const topicName = (info?.topicName || `Inbox: ${inboxKey}`).slice(0, 128);
+      const createdTopic = await tg("createForumTopic", {
+        chat_id: FORUM_CHAT_ID,
+        name: topicName,
+      });
+      const nextTopicInfo = {
+        ...info,
+        topicId: createdTopic.message_thread_id,
+        topicName: createdTopic.name || topicName,
+      };
+      relayInboxTopics.set(inboxKey, nextTopicInfo);
+      if (info?.topicId) relayTopicThreads.delete(String(info.topicId));
+      relayTopicThreads.set(String(nextTopicInfo.topicId), {
+        kind: "inbox",
+        userId: String(inboxKey),
+      });
+      recoveredInbox += 1;
+    } catch (error) {
+      failed.push({ kind: "inbox", key: inboxKey, error: String(error?.message || error) });
+    }
+  }
+
+  for (const [threadKey, info] of relayThreadTopics.entries()) {
+    try {
+      const fallbackName = info?.threadType === ThreadType.Group ? "Nhóm Zalo" : "Zalo";
+      const topicName = (info?.topicName || fallbackName).slice(0, 128);
+      const payload = {
+        chat_id: FORUM_CHAT_ID,
+        name: topicName,
+      };
+      if (Number(info?.threadType) === Number(ThreadType.Group)) {
+        payload.icon_color = 0x6FB9F0;
+      }
+      const createdTopic = await tg("createForumTopic", payload);
+      const nextTopicInfo = {
+        ...info,
+        topicId: createdTopic.message_thread_id,
+        topicName: createdTopic.name || topicName,
+      };
+      relayThreadTopics.set(threadKey, nextTopicInfo);
+      if (info?.topicId) relayTopicThreads.delete(String(info.topicId));
+      relayTopicThreads.set(String(nextTopicInfo.topicId), {
+        kind: "thread",
+        userId: String(info?.userId || ""),
+        threadKey,
+      });
+      recoveredThreads += 1;
+    } catch (error) {
+      failed.push({ kind: "thread", key: threadKey, error: String(error?.message || error) });
+    }
+  }
+
+  saveRelayState();
+  try {
+    await backupRelayStateToTelegram();
+  } catch (error) {
+    logBackendError("recover_mapped_topics_backup_failed", error);
+  }
+
+  logBackend("recover_mapped_topics_done", {
+    recoveredInbox,
+    recoveredThreads,
+    failedCount: failed.length,
+    failed,
+    ...relayStateCounts(),
+  });
+
+  return { recoveredInbox, recoveredThreads, failed };
+}
+
 async function ensureRelayBridge(session, userId, chatId) {
   if (!session || session.relayListenerStarted || !session.api?.listener) return;
 
@@ -1763,7 +1844,8 @@ async function handleTelegramForumMessage(message) {
 async function handleHelp(chatId) {
   const text =
     "🤖 *ZaleGram — Danh sách lệnh*\n\n" +
-    "Chọn lệnh bên dưới hoặc gõ trực tiếp:";
+    "Chọn lệnh bên dưới hoặc gõ trực tiếp:\n" +
+    "/recover_topics: tạo lại các forum topic đã map.";
 
   const keyboard = {
     inline_keyboard: [
@@ -1778,6 +1860,9 @@ async function handleHelp(chatId) {
       [
         { text: "ℹ️ Thông tin bot", callback_data: "cmd_info" },
         { text: "🐛 Debug state", callback_data: "cmd_debug" },
+      ],
+      [
+        { text: "♻️ Recover topics", callback_data: "cmd_recover_topics" },
       ],
     ],
   };
@@ -1804,6 +1889,15 @@ async function handleCallbackQuery(query) {
   if (data === "cmd_logout") return handleLogout(userId, chatId);
   if (data === "cmd_health") return sendMessage(chatId, "✅ Bot is running!");
   if (data === "cmd_debug") return handleDebugState(chatId);
+  if (data === "cmd_recover_topics") {
+    try {
+      const { recoveredInbox, recoveredThreads, failed } = await recoverMappedForumTopics();
+      const failedSummary = failed.length > 0 ? `\nLỗi: ${failed.length}` : "";
+      return sendMessage(chatId, `Đã recover topic map.\nInbox: ${recoveredInbox}\nThread: ${recoveredThreads}${failedSummary}`);
+    } catch (error) {
+      return sendMessage(chatId, `Recover topic map thất bại: ${error?.message || error}`);
+    }
+  }
   if (data === "cmd_info") {
     const uptime = process.uptime();
     return sendMessage(chatId, `Bot version: 1.0.0\nUptime: ${Math.floor(uptime)}s`);
@@ -1852,6 +1946,15 @@ async function handleTelegramMessage(message) {
   if (text.startsWith("/login")) return handleLogin(userId, chatId);
   if (text.startsWith("/status")) return handleStatus(userId, chatId);
   if (text.startsWith("/logout")) return handleLogout(userId, chatId);
+  if (text.startsWith("/recover_topics")) {
+    try {
+      const { recoveredInbox, recoveredThreads, failed } = await recoverMappedForumTopics();
+      const failedSummary = failed.length > 0 ? `\nLỗi: ${failed.length}` : "";
+      return sendMessage(chatId, `Đã recover topic map.\nInbox: ${recoveredInbox}\nThread: ${recoveredThreads}${failedSummary}`);
+    } catch (error) {
+      return sendMessage(chatId, `Recover topic map thất bại: ${error?.message || error}`);
+    }
+  }
   if (text === "/debug_state") return handleDebugState(chatId);
   if (text.startsWith("/health")) return sendMessage(chatId, "✅ Bot is running!");
   if (text.startsWith("/info")) {

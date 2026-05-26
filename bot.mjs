@@ -1954,13 +1954,44 @@ async function ensureRelayBridge(session, userId, chatId) {
 
   session.api.listener.on("message", async (message) => {
     try {
+      const normalizedThreadId = resolvedThreadIdForZaloMessage(message);
+      const threadKey = threadKeyForZaloMessage(userId, message);
+      const preBoundTopicInfo = getRelayTopicInfo(threadKey);
+
+      if (message?.isSelf) {
+        logBackend("zalo_self_message_received", {
+          userId: String(userId),
+          threadKey,
+          threadType: message?.type ?? null,
+          rawThreadId: message?.threadId || null,
+          normalizedThreadId: normalizedThreadId || null,
+          uidFrom: message?.data?.uidFrom || null,
+          uidTo: message?.data?.uidTo || null,
+          toName: message?.data?.toName || null,
+          senderName: message?.data?.dName || null,
+          hasAttachments: Array.isArray(message?.data?.attachments) && message.data.attachments.length > 0,
+          hasContent: !!messageCaptionFromContent(message?.data?.content),
+          hasExistingTopic: !!preBoundTopicInfo,
+          existingTopicId: preBoundTopicInfo?.topicId || null,
+        });
+      }
+
       // If this message is sent by the logged-in Zalo account, check whether
       // it likely originated from a recent Telegram->Zalo send to avoid loops.
       if (message?.isSelf) {
-        if (isLikelyLoop(session, message)) {
+        const likelyLoop = isLikelyLoop(session, message);
+        logBackend("zalo_self_message_loop_check", {
+          userId: String(userId),
+          threadKey,
+          rawThreadId: message?.threadId || null,
+          normalizedThreadId: normalizedThreadId || null,
+          likelyLoop,
+        });
+        if (likelyLoop) {
           logBackend("zalo_loop_detected_skip", {
             userId: String(userId),
             threadId: message.threadId || null,
+            normalizedThreadId: normalizedThreadId || null,
             senderId: message.data?.uidFrom || null,
           });
           return;
@@ -1971,9 +2002,17 @@ async function ensureRelayBridge(session, userId, chatId) {
         return;
       }
 
-      const threadKey = threadKeyForZaloMessage(userId, message);
-      const normalizedThreadId = resolvedThreadIdForZaloMessage(message);
       const isGroup = message.type === ThreadType.Group;
+      logBackend("zalo_relay_thread_resolution", {
+        userId: String(userId),
+        isSelf: !!message?.isSelf,
+        threadType: message?.type ?? null,
+        rawThreadId: message?.threadId || null,
+        normalizedThreadId: normalizedThreadId || null,
+        threadKey,
+        hasExistingTopic: !!preBoundTopicInfo,
+        existingTopicId: preBoundTopicInfo?.topicId || null,
+      });
 
       let destinationTopicInfo;
       let pendingBind = false;
@@ -1994,8 +2033,19 @@ async function ensureRelayBridge(session, userId, chatId) {
           );
         }
       } else {
-        const boundTopicInfo = getRelayTopicInfo(threadKey);
+        const boundTopicInfo = preBoundTopicInfo;
         if (boundTopicInfo) refreshRelayTopicMetadata(threadKey, message, userId);
+        if (message?.isSelf && !boundTopicInfo) {
+          logBackend("zalo_self_direct_topic_binding_miss", {
+            userId: String(userId),
+            threadKey,
+            rawThreadId: message?.threadId || null,
+            normalizedThreadId: normalizedThreadId || null,
+            uidFrom: message?.data?.uidFrom || null,
+            uidTo: message?.data?.uidTo || null,
+            toName: message?.data?.toName || null,
+          });
+        }
         const { topicInfo, isNew } = boundTopicInfo
           ? { topicInfo: boundTopicInfo, isNew: false }
           : await ensureDirectTopic(userId, message);

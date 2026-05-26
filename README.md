@@ -16,6 +16,8 @@ Telegram bot bridge để đăng nhập/đăng xuất Zalo bằng **zca-js** (AP
 - `/status`: kiểm tra trạng thái phiên hiện tại.
 - `/logout`: xóa phiên đăng nhập + credentials đã lưu.
 - Relay Zalo -> Telegram qua forum topics, với luồng Inbox + `/bind` để tách topic riêng cho từng người gửi.
+- Tự động recreate/rebind topic đã bind khi Telegram xoá topic cũ.
+- Tự động ping URL Render mỗi 9 phút để giữ service free sống.
 
 ## Yêu cầu
 
@@ -33,6 +35,8 @@ cp .env.example .env
 
 ```env
 TELEGRAM_BOT_TOKEN=your_telegram_bot_token
+RENDER_KEEPALIVE_URL=https://your-render-service.onrender.com
+RENDER_KEEPALIVE_INTERVAL_MS=540000
 ```
 
 ## Chạy bot

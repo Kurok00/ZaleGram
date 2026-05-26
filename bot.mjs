@@ -78,6 +78,10 @@ let relayStateBackupInProgress = false;
 let relayStateBackupQueued = false;
 const POLLING_CONFLICT_BACKOFF_MS = Number(process.env.POLLING_CONFLICT_BACKOFF_MS || 30_000);
 const POLLING_CONFLICT_LOG_INTERVAL_MS = Number(process.env.POLLING_CONFLICT_LOG_INTERVAL_MS || 60_000);
+const RENDER_KEEPALIVE_INTERVAL_MS = Number(process.env.RENDER_KEEPALIVE_INTERVAL_MS || 9 * 60 * 1000);
+const RENDER_KEEPALIVE_URL = String(
+  process.env.RENDER_KEEPALIVE_URL || process.env.RENDER_EXTERNAL_URL || ""
+).trim();
 
 function logBackend(event, details = {}) {
   const payload = {
@@ -768,6 +772,34 @@ if (ADMIN_CHAT_ID) {
   }, HEALTH_PING_INTERVAL_MS);
 }
 
+async function pingRenderKeepAlive() {
+  if (!RENDER_KEEPALIVE_URL) return;
+  try {
+    const response = await fetch(RENDER_KEEPALIVE_URL, { method: "GET" });
+    logBackend("render_keepalive_ping", {
+      url: RENDER_KEEPALIVE_URL,
+      status: response.status,
+      ok: response.ok,
+    });
+  } catch (error) {
+    logBackendError("render_keepalive_ping_failed", error, { url: RENDER_KEEPALIVE_URL });
+  }
+}
+
+if (RENDER_KEEPALIVE_URL) {
+  setTimeout(() => {
+    pingRenderKeepAlive().catch((error) => {
+      logBackendError("render_keepalive_ping_failed", error, { url: RENDER_KEEPALIVE_URL });
+    });
+  }, 10_000);
+
+  setInterval(() => {
+    pingRenderKeepAlive().catch((error) => {
+      logBackendError("render_keepalive_ping_failed", error, { url: RENDER_KEEPALIVE_URL });
+    });
+  }, RENDER_KEEPALIVE_INTERVAL_MS);
+}
+
 // Global process error handlers to notify admin when possible
 process.on('uncaughtException', async (err) => {
   console.error('Uncaught exception:', err);
@@ -905,6 +937,47 @@ async function ensureGroupTopic(userId, message) {
   return { topicInfo, isNew: true };
 }
 
+async function recreateBoundTopic(userId, threadKey, previousTopicInfo, message) {
+  if (!FORUM_CHAT_ID) throw new Error("TELEGRAM_FORUM_CHAT_ID is not configured.");
+
+  const fallbackTopicName =
+    previousTopicInfo?.topicName ||
+    (message.type === ThreadType.Group
+      ? `Nhóm: ${message.data?.groupName || message.data?.dName || message.threadId || "Nhóm Zalo"}`
+      : `Zalo: ${message.data?.dName || message.data?.uidFrom || message.threadId}`);
+  const topicName = fallbackTopicName.slice(0, 128);
+
+  const createPayload = {
+    chat_id: FORUM_CHAT_ID,
+    name: topicName,
+  };
+  if (message.type === ThreadType.Group) {
+    createPayload.icon_color = 0x6FB9F0;
+  }
+
+  const createdTopic = await tg("createForumTopic", createPayload);
+  const nextTopicInfo = {
+    ...previousTopicInfo,
+    topicId: createdTopic.message_thread_id,
+    topicName: createdTopic.name || topicName,
+    userId: previousTopicInfo?.userId ?? userId,
+    threadType: previousTopicInfo?.threadType ?? message.type,
+    threadId: previousTopicInfo?.threadId ?? message.threadId,
+  };
+  setRelayTopicInfo(threadKey, nextTopicInfo);
+
+  logBackend("relay_topic_recreated_after_delete", {
+    userId: String(userId),
+    threadKey,
+    oldTopicId: previousTopicInfo?.topicId ?? null,
+    newTopicId: nextTopicInfo.topicId,
+    topicName: nextTopicInfo.topicName || null,
+    threadType: nextTopicInfo.threadType ?? null,
+    threadId: nextTopicInfo.threadId ?? null,
+  });
+  return nextTopicInfo;
+}
+
 async function ensureRelayBridge(session, userId, chatId) {
   if (!session || session.relayListenerStarted || !session.api?.listener) return;
 
@@ -973,7 +1046,28 @@ async function ensureRelayBridge(session, userId, chatId) {
         });
 
         if (boundTopicInfo) {
-          deleteRelayTopicInfo(threadKey, "telegram_message_thread_not_found");
+          try {
+            destinationTopicInfo = await recreateBoundTopic(userId, threadKey, boundTopicInfo, message);
+            pendingBind = false;
+            sentMessage = await sendZaloRelayToTelegramTopic(
+              message,
+              destinationTopicInfo,
+              formatZaloRelayMessage(message, { pendingBind: false })
+            );
+            logBackend("zalo_relay_recreated_topic_success", {
+              userId: String(userId),
+              threadKey,
+              destinationTopicId: destinationTopicInfo.topicId,
+              sentTelegramMessageId: sentMessage?.message_id || null,
+            });
+          } catch (recreateError) {
+            logBackendError("zalo_relay_recreate_topic_failed", recreateError, {
+              userId: String(userId),
+              threadKey,
+              staleTopicId: boundTopicInfo.topicId,
+            });
+            deleteRelayTopicInfo(threadKey, "telegram_message_thread_not_found");
+          }
         } else {
           deleteInboxTopicInfo(inboxKeyForZaloMessage(userId, message), "telegram_message_thread_not_found");
         }

@@ -2380,13 +2380,21 @@ function parseBindCommand(text) {
   return rest || null;
 }
 
-function parseFriendCommand(text) {
+function parseFriendsCommand(text) {
   const trimmed = (text || "").trim();
   if (!trimmed.toLowerCase().startsWith("/friends")) return null;
 
   const rest = trimmed.slice(8).trim();
+  if (!rest) {
+    return { page: 0, keyword: "" };
+  }
+
   const page = Number(rest);
-  return Number.isFinite(page) && page >= 0 ? page : 0;
+  if (Number.isFinite(page) && page >= 0) {
+    return { page, keyword: "" };
+  }
+
+  return { page: 0, keyword: rest };
 }
 
 function parseFriendSearchCommand(text) {
@@ -2588,11 +2596,15 @@ async function handleTelegramForumMessage(message) {
   }
 
   const hasMedia = !!(message.photo || message.video || message.document);
-  const friendCommandPage = parseFriendCommand(text);
+  const friendsCommand = parseFriendsCommand(text);
   const friendSearchKeyword = parseFriendSearchCommand(text);
   const filterCommand = parseFilterCommand(text);
-  if (text.startsWith("/friends")) {
-    await handleFriendListCommand(message?.from?.id, chatId, friendCommandPage, message);
+  if (friendsCommand) {
+    if (friendsCommand.keyword) {
+      await handleFriendSearchCommand(message?.from?.id, chatId, friendsCommand.keyword, message);
+      return;
+    }
+    await handleFriendListCommand(message?.from?.id, chatId, friendsCommand.page, message);
     return;
   }
 
@@ -2872,7 +2884,7 @@ async function handleHelp(chatId) {
   const text =
     "🤖 *ZaleGram — Danh sách lệnh*\n\n" +
     "Chọn lệnh bên dưới hoặc gõ trực tiếp:\n" +
-    "/friends: mở Friend List topic để chọn bạn bè.\n" +
+    "/friends [keyword|page]: mở Friend List hoặc tìm bạn gần đúng theo từ khoá.\n" +
     "/friend <keyword>: tìm bạn theo từ khoá, ví dụ /friend vi.\n" +
     "/filter [name]: dọn mapping/topic trùng (mặc định strict).\n" +
     "/recover_topics: tạo lại các forum topic đã map.";
@@ -3034,8 +3046,11 @@ async function handleTelegramMessage(message) {
       );
     }
     if (text.startsWith("/friends")) {
-      const page = parseFriendCommand(text);
-      return handleFriendListCommand(userId, chatId, page, message);
+      const friendsCommand = parseFriendsCommand(text);
+      if (friendsCommand?.keyword) {
+        return handleFriendSearchCommand(userId, chatId, friendsCommand.keyword, message);
+      }
+      return handleFriendListCommand(userId, chatId, friendsCommand?.page || 0, message);
     }
   }
 
@@ -3045,8 +3060,11 @@ async function handleTelegramMessage(message) {
   if (text.startsWith("/status")) return handleStatus(userId, chatId);
   if (text.startsWith("/logout")) return handleLogout(userId, chatId);
   if (text.startsWith("/friends")) {
-    const page = parseFriendCommand(text);
-    return handleFriendListCommand(userId, chatId, page);
+    const friendsCommand = parseFriendsCommand(text);
+    if (friendsCommand?.keyword) {
+      return handleFriendSearchCommand(userId, chatId, friendsCommand.keyword);
+    }
+    return handleFriendListCommand(userId, chatId, friendsCommand?.page || 0);
   }
   if (text.startsWith("/friend") && !text.startsWith("/friends")) {
     const keyword = parseFriendSearchCommand(text);

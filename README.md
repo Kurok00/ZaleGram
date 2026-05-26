@@ -241,6 +241,7 @@ await api.sendMessage({ msg: "Xin chào" }, threadId, threadType);
 ## 6) Hướng dẫn sử dụng tính năng gửi tin
 
 - `/friends` hoặc nút **Friend List**: mở một Topic "Friend List" trong Forum Telegram. Dùng các nút để duyệt và chọn bạn bè.
+- `/friends <từ_khoá>`: tìm bạn gần đúng theo tên/username/số điện thoại/userId ngay trong Friend List để mở inbox nhanh.
 - `/friend <từ_khoá>`: tìm bạn nhanh theo tên/số điện thoại/userId. Ví dụ: `/friend vi`.
 - Mở topic riêng cho một bạn bè: nhấn tên bạn trong Friend List → bot sẽ tạo (hoặc mở) một Topic riêng cho bạn đó. Gõ hoặc gửi file trong Topic đó để gửi trực tiếp sang Zalo người bạn đã chọn.
 - Gửi tin trực tiếp tới người bất kỳ: nếu bạn đã nhận tin từ người đó trước đó trong Inbox topic, reply vào tin nhắn Zalo trong Inbox với `/bind` để tách thành Topic riêng; từ Topic đó gửi tin sẽ chuyển thẳng sang Zalo.
@@ -251,10 +252,11 @@ await api.sendMessage({ msg: "Xin chào" }, threadId, threadType);
 Ví dụ nhanh:
 
 1. Gõ `/friends` → mở Friend List.
-2. Chọn một bạn → bot tạo Topic "Friend: <Tên>".
-3. Gõ tin trong Topic đó → tin sẽ được gửi sang Zalo cho bạn ấy.
-4. Hoặc gõ `/friend vi` để lọc nhanh danh sách bạn có chữ "vi" rồi chọn.
-5. Khi có nhiều topic trùng, gõ `/filter` để dọn duplicate mapping.
+2. Gõ `/friends vi` → lọc gần đúng danh sách bạn có chữ "vi" và chọn nhanh để inbox.
+3. Chọn một bạn → bot tạo Topic "Friend: <Tên>".
+4. Gõ tin trong Topic đó → tin sẽ được gửi sang Zalo cho bạn ấy.
+5. Hoặc gõ `/friend vi` để lọc nhanh danh sách bạn có chữ "vi" rồi chọn.
+6. Khi có nhiều topic trùng, gõ `/filter` để dọn duplicate mapping.
 
 
 ---

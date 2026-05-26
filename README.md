@@ -1,4 +1,4 @@
-# Tổng hợp API unoffice Zalo (`zca-js`) — tiếng Việt
+# Tổng hợp API unoffice Zalo (`zca-js`) — tiếng Việtt
 
 > Nguồn tham chiếu: https://tdung.gitbook.io/zca-js (và danh sách API từ `zca-js@2.1.2`).  
 > Đây là API **không chính thức** cho Zalo, có rủi ro bị giới hạn hoặc khóa tài khoản.

@@ -1067,24 +1067,54 @@ async function ensureRelayBridge(session, userId, chatId) {
               staleTopicId: boundTopicInfo.topicId,
             });
             deleteRelayTopicInfo(threadKey, "telegram_message_thread_not_found");
+            destinationTopicInfo = await ensureInboxTopic(session, userId, message);
+            pendingBind = true;
+            sentMessage = await sendZaloRelayToTelegramTopic(
+              message,
+              destinationTopicInfo,
+              formatZaloRelayMessage(message, { pendingBind: true })
+            );
+            logBackend("zalo_relay_fallback_to_inbox", {
+              userId: String(userId),
+              threadKey,
+              destinationTopicId: destinationTopicInfo.topicId,
+              sentTelegramMessageId: sentMessage?.message_id || null,
+            });
           }
+        } else if (isGroup) {
+          // Nhóm: xóa entry cũ trong relayThreadTopics và tạo lại topic nhóm
+          deleteRelayTopicInfo(threadKey, "telegram_message_thread_not_found");
+          const { topicInfo: newGroupTopicInfo } = await ensureGroupTopic(userId, message);
+          destinationTopicInfo = newGroupTopicInfo;
+          pendingBind = false;
+          sentMessage = await sendZaloRelayToTelegramTopic(
+            message,
+            destinationTopicInfo,
+            formatZaloRelayMessage(message, { pendingBind: false })
+          );
+          logBackend("zalo_relay_group_topic_recreated", {
+            userId: String(userId),
+            threadKey,
+            destinationTopicId: destinationTopicInfo.topicId,
+            sentTelegramMessageId: sentMessage?.message_id || null,
+          });
         } else {
+          // Inbox cá nhân chưa bind: xóa inbox cũ và tạo lại
           deleteInboxTopicInfo(inboxKeyForZaloMessage(userId, message), "telegram_message_thread_not_found");
+          destinationTopicInfo = await ensureInboxTopic(session, userId, message);
+          pendingBind = true;
+          sentMessage = await sendZaloRelayToTelegramTopic(
+            message,
+            destinationTopicInfo,
+            formatZaloRelayMessage(message, { pendingBind: true })
+          );
+          logBackend("zalo_relay_fallback_to_inbox", {
+            userId: String(userId),
+            threadKey,
+            destinationTopicId: destinationTopicInfo.topicId,
+            sentTelegramMessageId: sentMessage?.message_id || null,
+          });
         }
-
-        destinationTopicInfo = await ensureInboxTopic(session, userId, message);
-        pendingBind = true;
-        sentMessage = await sendZaloRelayToTelegramTopic(
-          message,
-          destinationTopicInfo,
-          formatZaloRelayMessage(message, { pendingBind: true })
-        );
-        logBackend("zalo_relay_fallback_to_inbox", {
-          userId: String(userId),
-          threadKey,
-          destinationTopicId: destinationTopicInfo.topicId,
-          sentTelegramMessageId: sentMessage?.message_id || null,
-        });
       }
 
       if (pendingBind && sentMessage?.message_id) {

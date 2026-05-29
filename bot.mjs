@@ -49,6 +49,23 @@ function parseChatId(value) {
   return Number.isNaN(asNumber) ? trimmed : asNumber;
 }
 
+function logBackend(event, details = {}) {
+  const payload = {
+    event,
+    ts: new Date().toISOString(),
+    ...details,
+  };
+  console.log(`[ZaleGram] ${JSON.stringify(payload)}`);
+}
+
+function logBackendError(event, error, details = {}) {
+  logBackend(event, {
+    ...details,
+    error: String(error?.message || error),
+    stack: error?.stack || null,
+  });
+}
+
 loadEnvFile(path.join(REPO_ROOT, ".env"));
 
 const TELEGRAM_BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || "").trim();

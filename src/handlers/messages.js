@@ -209,7 +209,7 @@ export async function handleTelegramMessage(message) {
 
   // Global commands
   const { parseFriendsCommand, parseFriendSearchCommand, parseFilterCommand } = await import("./commands.js");
-  const { handleLogin, handleStatus, handleLogout, handleDebugState } = await import("./commands.js");
+  const { handleLogin, handleStatus, handleLogout, handleDebugState, handleUnbindCommand } = await import("./commands.js");
   const { handleFriendSearchCommand, handleFriendListCommand } = await import("../features/friends.js");
   const { cleanupDuplicateRelayTopics, recoverMappedForumTopics } = await import("../services/relay.js");
 
@@ -246,7 +246,7 @@ export async function handleTelegramMessage(message) {
     }
   }
   if (text === "/debug_state") return handleDebugState(chatId);
-  if (text.startsWith("/unbind")) return sendMessage(chatId, "Dùng /unbind all trong shared topic (forum) để tách group ra khỏi topic chung.");
+  if (text.startsWith("/unbind")) return handleUnbindCommand({ userId, chatId, topicId: null, topicName: null, ownerUserId: String(userId) });
   if (text.startsWith("/health")) return sendMessage(chatId, "✅ Bot is running!");
   if (text.startsWith("/info")) {
     const uptime = process.uptime();

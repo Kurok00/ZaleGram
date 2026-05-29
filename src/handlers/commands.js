@@ -284,26 +284,17 @@ export async function handleLogout(userId, chatId) {
   );
 }
 
-// --- Unbind all ---
-export async function handleUnbindCommand({ userId, topicId, chatId, topicName, ownerUserId }) {
+// --- Unbind ---
+async function unbindSingleSharedTopic({ sharedTopicId, sharedTopicName, ownerUserId, bindingKey, chatId }) {
   const relayThreadTopics = getRelayThreadTopics();
-  const sharedBindings = getSharedTopicBindings();
-  const bindingKey = `${ownerUserId}:${topicName}`;
-  const binding = sharedBindings.get(bindingKey);
-  if (!binding) {
-    await sendMessage(chatId, "Không tìm thấy shared topic này trong bindings.", { message_thread_id: topicId });
-    return;
-  }
-
-  // Find all threadKeys pointing to this shared topic
   const affectedKeys = [];
   for (const [threadKey, info] of relayThreadTopics) {
-    if (info.topicName === topicName && info.kind === "group_shared" && String(info.topicId) === String(topicId)) {
+    if (info.topicName === sharedTopicName && info.kind === "group_shared" && String(info.topicId) === String(sharedTopicId)) {
       affectedKeys.push(threadKey);
     }
   }
 
-  const createdTopics = [];
+  let created = 0;
   for (const threadKey of affectedKeys) {
     const info = relayThreadTopics.get(threadKey);
     if (!info) continue;
@@ -313,41 +304,82 @@ export async function handleUnbindCommand({ userId, topicId, chatId, topicName, 
         name: threadKey.slice(0, 128),
         icon_color: 0x6FB9F0,
       });
-      const newTopicId = newTopic.message_thread_id;
-
-      // Properly clean up old binding and set new one
-      deleteRelayTopicInfo(threadKey, "unbind_all");
+      deleteRelayTopicInfo(threadKey, "unbind");
       setRelayTopicInfo(threadKey, {
         ...info,
-        topicId: newTopicId,
+        topicId: newTopic.message_thread_id,
         topicName: threadKey.slice(0, 128),
         kind: "topic",
       });
-
-      createdTopics.push({ threadKey, newTopicId });
+      created++;
     } catch (err) {
       logBackendError("unbind_create_topic_failed", err, { threadKey });
     }
   }
 
-  // Remove shared topic binding
-  sharedBindings.delete(bindingKey);
+  if (bindingKey) getSharedTopicBindings().delete(bindingKey);
 
-  // Delete shared topic on Telegram (relayTopicThreads record already cleaned up by deleteRelayTopicInfo)
   try {
     await tg("deleteForumTopic", {
       chat_id: FORUM_CHAT_ID,
-      message_thread_id: Number(topicId),
+      message_thread_id: Number(sharedTopicId),
     });
   } catch (err) {
-    logBackendError("unbind_delete_shared_topic_failed", err, { topicId });
+    logBackendError("unbind_delete_shared_topic_failed", err, { topicId: sharedTopicId });
+  }
+
+  return { created, name: sharedTopicName };
+}
+
+export async function handleUnbindCommand({ userId, topicId, chatId, topicName, ownerUserId }) {
+  const sharedBindings = getSharedTopicBindings();
+
+  // Unbind a single shared topic
+  if (topicId) {
+    const bindingKey = `${ownerUserId}:${topicName}`;
+    const binding = sharedBindings.get(bindingKey);
+    if (!binding) {
+      await sendMessage(chatId, "Không tìm thấy shared topic này trong bindings.", { message_thread_id: topicId });
+      return;
+    }
+    const result = await unbindSingleSharedTopic({
+      sharedTopicId: topicId,
+      sharedTopicName: topicName,
+      ownerUserId,
+      bindingKey,
+      chatId,
+    });
+    saveRelayState();
+    await sendMessage(
+      chatId,
+      `✅ Đã unbind "${result.name}". Tạo ${result.created} topic riêng.`,
+      { message_thread_id: topicId }
+    );
+    return;
+  }
+
+  // Unbind ALL shared topics for this user
+  const results = [];
+  for (const [key, binding] of sharedBindings) {
+    if (key.startsWith(`${ownerUserId}:`)) {
+      const result = await unbindSingleSharedTopic({
+        sharedTopicId: binding.topicId,
+        sharedTopicName: binding.topicName,
+        ownerUserId,
+        bindingKey: key,
+        chatId,
+      });
+      results.push(result);
+    }
   }
 
   saveRelayState();
+  const totalCreated = results.reduce((s, r) => s + r.created, 0);
   await sendMessage(
     chatId,
-    `✅ Đã unbind tất cả group khỏi topic chung "${topicName}".\nĐã tạo ${createdTopics.length} topic riêng mới.`,
-    { message_thread_id: topicId }
+    results.length > 0
+      ? `✅ Đã unbind tất cả shared topic (${results.length}). Tạo ${totalCreated} topic riêng.`
+      : "Không có shared topic nào để unbind."
   );
 }
 

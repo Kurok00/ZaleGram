@@ -39,6 +39,7 @@ import {
   handleLogout,
   handleDebugState,
   handleUnbindCommand,
+  handleRefresh,
 } from "./commands.js";
 import {
   handleFriendListCommand,
@@ -437,6 +438,11 @@ export async function handleTelegramForumMessage(message) {
       return;
     }
     await safeSendForumContextMessage({ topicId }, "Dùng /unbind all để tách tất cả group khỏi shared topic này.");
+    return;
+  }
+
+  if (text.startsWith("/refresh")) {
+    await handleRefresh(message?.from?.id, chatId);
     return;
   }
 

@@ -82,11 +82,18 @@ export function buildMenuText({ intro = "", session = null, userId = null } = {}
     "Chọn lệnh bên dưới hoặc gõ trực tiếp:\n" +
       "/menu: mở menu lệnh.\n" +
       "/login: đăng nhập Zalo bằng QR.\n" +
+      "/logout: đăng xuất Zalo.\n" +
       "/status: xem trạng thái phiên.\n" +
+      "/refresh: kiểm tra & sửa lỗi tất cả topics.\n" +
+      "/bind <name>: gộp group vào topic chung (dùng trong forum topic).\n" +
+      "/unbind all: tách group khỏi shared topic.\n" +
       "/friends [keyword|page]: mở Friend List hoặc tìm bạn gần đúng theo từ khoá.\n" +
       "/friend <keyword>: tìm bạn theo từ khoá, ví dụ /friend vi.\n" +
       "/filter [name]: dọn mapping/topic trùng (mặc định strict).\n" +
-      "/recover_topics: tạo lại các forum topic đã map."
+      "/recover_topics: tạo lại các forum topic đã map.\n" +
+      "/health: kiểm tra bot alive.\n" +
+      "/info: thông tin phiên bản.\n" +
+      "/debug_state: xem trạng thái internal."
   );
   return parts.join("\n\n");
 }
@@ -209,7 +216,7 @@ export async function handleTelegramMessage(message) {
 
   // Global commands
   const { parseFriendsCommand, parseFriendSearchCommand, parseFilterCommand } = await import("./commands.js");
-  const { handleLogin, handleStatus, handleLogout, handleDebugState, handleUnbindCommand } = await import("./commands.js");
+  const { handleLogin, handleStatus, handleLogout, handleDebugState, handleUnbindCommand, handleRefresh } = await import("./commands.js");
   const { handleFriendSearchCommand, handleFriendListCommand } = await import("../features/friends.js");
   const { cleanupDuplicateRelayTopics, recoverMappedForumTopics } = await import("../services/relay.js");
 
@@ -246,6 +253,7 @@ export async function handleTelegramMessage(message) {
     }
   }
   if (text === "/debug_state") return handleDebugState(chatId);
+  if (text.startsWith("/refresh")) return handleRefresh(userId, chatId);
   if (text.startsWith("/unbind")) return handleUnbindCommand({ userId, chatId, topicId: null, topicName: null, ownerUserId: String(userId) });
   if (text.startsWith("/health")) return sendMessage(chatId, "✅ Bot is running!");
   if (text.startsWith("/info")) {

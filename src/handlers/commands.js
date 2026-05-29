@@ -151,6 +151,25 @@ export async function handleLogin(userId, chatId) {
     saveRelayState();
     await ensureRelayBridge(session, userId, chatId);
 
+    // Auto-validate & repair topics
+    let validationNote = "";
+    try {
+      const { validateAndRepairTopics } = await import("../features/validator.js");
+      const report = await validateAndRepairTopics(userId, chatId);
+      const parts = [];
+      if (report.fixed.recreated > 0) parts.push(`recreate ${report.fixed.recreated} topic`);
+      if (report.fixed.renamed > 0) parts.push(`rename ${report.fixed.renamed} topic`);
+      if (report.fixed.orphanedThreadKeys > 0) parts.push(`clean ${report.fixed.orphanedThreadKeys} threadKeys`);
+      if (report.fixed.orphanedMessageIndex > 0) parts.push(`clean ${report.fixed.orphanedMessageIndex} messageIndex`);
+      if (report.fixed.unbindSingleShared > 0) parts.push(`unbind ${report.fixed.unbindSingleShared} topic`);
+      if (parts.length > 0 || report.errors > 0) {
+        const intro = report.errors > 0 ? `⚠️ Tìm thấy ${report.errors} lỗi. ` : "✅ ";
+        validationNote = `\n🔧 Đã kiểm tra ${report.checked} topic.\n${intro}${parts.join(", ") || "không có lỗi"}.`;
+      }
+    } catch (err) {
+      logBackendError("login_auto_validate_failed", err);
+    }
+
     if (latestCredentials) {
       saveCredentials(userId, latestCredentials);
     }
@@ -160,7 +179,7 @@ export async function handleLogin(userId, chatId) {
       intro:
         `Đăng nhập Zalo thành công (zca-js).\n` +
         `Credentials đã được lưu để tái sử dụng.\n` +
-        `Bindings đã khôi phục: inbox ${recovered.recoveredInbox}, thread ${recovered.recoveredThreads}.`,
+        `Bindings đã khôi phục: inbox ${recovered.recoveredInbox}, thread ${recovered.recoveredThreads}.${validationNote}`,
       session,
       userId,
     });
@@ -285,7 +304,7 @@ export async function handleLogout(userId, chatId) {
 }
 
 // --- Unbind ---
-async function unbindSingleSharedTopic({ sharedTopicId, sharedTopicName, ownerUserId, bindingKey, chatId }) {
+export async function unbindSingleSharedTopic({ sharedTopicId, sharedTopicName, ownerUserId, bindingKey, chatId }) {
   const relayThreadTopics = getRelayThreadTopics();
   const affectedKeys = [];
   for (const [threadKey, info] of relayThreadTopics) {
@@ -429,6 +448,26 @@ export async function handleUnbindCommand({ userId, topicId, chatId, topicName, 
       ? `✅ Đã unbind tất cả shared topic (${results.length}). Tạo ${totalCreated} topic riêng.`
       : "Không có shared topic nào để unbind."
   );
+}
+
+// --- Refresh ---
+export async function handleRefresh(userId, chatId) {
+  const { validateAndRepairTopics } = await import("../features/validator.js");
+  const report = await validateAndRepairTopics(userId, chatId);
+  let text = `✅ /refresh hoàn tất.\nKiểm tra ${report.checked} topics.`;
+  if (report.fixed.recreated > 0 || report.fixed.renamed > 0 || report.fixed.orphanedThreadKeys > 0 || report.fixed.orphanedMessageIndex > 0 || report.fixed.unbindSingleShared > 0) {
+    const details = [];
+    if (report.fixed.recreated > 0) details.push(`recreate ${report.fixed.recreated} topic`);
+    if (report.fixed.renamed > 0) details.push(`rename ${report.fixed.renamed} topic`);
+    if (report.fixed.orphanedThreadKeys > 0) details.push(`clean ${report.fixed.orphanedThreadKeys} threadKeys`);
+    if (report.fixed.orphanedMessageIndex > 0) details.push(`clean ${report.fixed.orphanedMessageIndex} messageIndex`);
+    if (report.fixed.unbindSingleShared > 0) details.push(`unbind ${report.fixed.unbindSingleShared} shared topic`);
+    text += `\n🔧 Đã sửa: ${details.join(", ")}.`;
+  } else {
+    text += "\n✅ Không phát hiện lỗi.";
+  }
+  if (report.errors > 0) text += `\n⚠️ ${report.errors} lỗi xảy ra trong quá trình xử lý.`;
+  await sendMessage(chatId, text);
 }
 
 // --- Debug State ---

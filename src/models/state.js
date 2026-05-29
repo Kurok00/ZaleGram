@@ -560,6 +560,13 @@ export async function backupRelayStateToTelegram() {
 
   relayStateBackupInProgress = true;
   try {
+    // Don't overwrite a valid pinned backup with empty state
+    const counts = relayStateCounts();
+    if (counts.inboxes === 0 && counts.threads === 0 && counts.topicMappings === 0) {
+      logBackend("relay_state_backup_skipped_empty", counts);
+      return null;
+    }
+
     const { tg: tgFn, sendDocument } = await getTg();
     const payload = Buffer.from(JSON.stringify(serializeRelayState(), null, 2), "utf8");
     const extra = {

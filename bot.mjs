@@ -114,6 +114,16 @@ class TelegramApiError extends Error {
   }
 }
 
+function relayStateCounts() {
+  return {
+    inboxes: relayInboxTopics.size,
+    friendLists: relayFriendListTopics.size,
+    threads: relayThreadTopics.size,
+    topicMappings: relayTopicThreads.size,
+    messageIndexes: relayMessageIndex.size,
+  };
+}
+
 function isTelegramPollingConflict(error) {
   return (
     error instanceof TelegramApiError &&

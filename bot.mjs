@@ -222,10 +222,24 @@ function isLikelyLoop(session, message) {
 }
 
 async function sendToZalo(session, payload, threadId, threadType) {
+  logBackend("zalo_send_attempt", {
+    threadId: String(threadId),
+    threadType: Number(threadType),
+    hasText: !!String(payload?.msg || ""),
+    textLength: String(payload?.msg || "").length,
+    hasAttachments: Array.isArray(payload?.attachments) && payload.attachments.length > 0,
+  });
   const res = await session.api.sendMessage(payload, threadId, threadType);
   try {
     recordOutgoingToZalo(session, threadId, threadType, payload);
   } catch (e) {}
+  logBackend("zalo_send_success", {
+    threadId: String(threadId),
+    threadType: Number(threadType),
+    hasText: !!String(payload?.msg || ""),
+    textLength: String(payload?.msg || "").length,
+    hasAttachments: Array.isArray(payload?.attachments) && payload.attachments.length > 0,
+  });
   return res;
 }
 
@@ -467,6 +481,14 @@ function resolvedThreadIdForZaloMessage(message) {
 
     // Outgoing personal message can carry threadId as own uid; prefer recipient uid.
     if (uidTo && (message?.isSelf || rawThreadId === uidFrom)) {
+      if (message?.isSelf) {
+        logBackend("zalo_self_thread_resolution", {
+          threadId: rawThreadId || null,
+          uidFrom: uidFrom || null,
+          uidTo: uidTo || null,
+          resolvedThreadId: uidTo,
+        });
+      }
       return uidTo;
     }
 
@@ -2155,8 +2177,10 @@ async function ensureRelayBridge(session, userId, chatId) {
         logBackend("zalo_self_message_received", {
           userId: String(userId),
           threadId: message.threadId || null,
+          resolvedThreadId: resolvedThreadIdForZaloMessage(message) || null,
           senderId: message.data?.uidFrom || null,
           recipientId: message.data?.uidTo || null,
+          threadType: message.type ?? null,
         });
       }
       // If this message is sent by the logged-in Zalo account, check whether
@@ -2166,10 +2190,19 @@ async function ensureRelayBridge(session, userId, chatId) {
           logBackend("zalo_loop_detected_skip", {
             userId: String(userId),
             threadId: message.threadId || null,
+            resolvedThreadId: resolvedThreadIdForZaloMessage(message) || null,
             senderId: message.data?.uidFrom || null,
+            recipientId: message.data?.uidTo || null,
           });
           return;
         }
+        logBackend("zalo_self_message_forwarding", {
+          userId: String(userId),
+          threadId: message.threadId || null,
+          resolvedThreadId: resolvedThreadIdForZaloMessage(message) || null,
+          senderId: message.data?.uidFrom || null,
+          recipientId: message.data?.uidTo || null,
+        });
       }
       if (!FORUM_CHAT_ID) {
         console.warn("TELEGRAM_FORUM_CHAT_ID is not configured; skipping Zalo relay.");
@@ -2942,6 +2975,19 @@ async function handleTelegramForumMessage(message) {
   const zaloThreadId = String(topicInfo.threadId);
   const zaloThreadType = Number(topicInfo.threadType ?? 0);
 
+  logBackend("telegram_forum_forward_target_resolved", {
+    topicId,
+    messageId: message?.message_id || null,
+    topicKind: topicMapping.kind,
+    threadKey: topicMapping.threadKey,
+    targetThreadKey,
+    zaloThreadId,
+    zaloThreadType,
+    replyMessageId: message?.reply_to_message?.message_id || null,
+    hasMedia: !!(message.photo || message.video || message.document),
+    textLength: text.length,
+  });
+
   logBackend("telegram_to_zalo_ready", {
     topicId,
     messageId: message?.message_id || null,
@@ -3266,6 +3312,14 @@ async function handleTelegramMessage(message) {
   // Forum chat: route vào topic handler
   if (FORUM_CHAT_ID && chatId === FORUM_CHAT_ID) {
     if (message?.message_thread_id) {
+      logBackend("telegram_message_route_to_forum_topic", {
+        chatId,
+        userId,
+        messageId: message?.message_id || null,
+        topicId: message?.message_thread_id,
+        hasText: !!text,
+        hasMedia: !!(message.photo || message.video || message.document),
+      });
       return handleTelegramForumMessage(message);
     }
     if (text.startsWith("/bind")) {

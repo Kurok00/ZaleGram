@@ -33,10 +33,12 @@ import {
   parseFriendSearchCommand,
   parseFilterCommand,
   parseBindCommand,
+  parseUnbindCommand,
   handleLogin,
   handleStatus,
   handleLogout,
   handleDebugState,
+  handleUnbindCommand,
 } from "./commands.js";
 import {
   handleFriendListCommand,
@@ -414,6 +416,27 @@ export async function handleTelegramForumMessage(message) {
 
   if (text.startsWith("/bind")) {
     await handleForumBindCommand(message, topicMapping, { topicId });
+    return;
+  }
+
+  if (text.startsWith("/unbind")) {
+    const unbindCommand = parseUnbindCommand(text);
+    if (unbindCommand?.all) {
+      const currentTopicInfo = getRelayTopicInfo(topicMapping.threadKey);
+      if (!currentTopicInfo || currentTopicInfo.kind !== "group_shared") {
+        await safeSendForumContextMessage({ topicId }, "Topic này không phải là shared topic. Chỉ dùng /unbind all trong một shared topic.");
+        return;
+      }
+      await handleUnbindCommand({
+        userId: topicMapping.userId,
+        topicId,
+        chatId,
+        topicName: currentTopicInfo.topicName,
+        ownerUserId: String(currentTopicInfo.userId || topicMapping.userId || message?.from?.id || ""),
+      });
+      return;
+    }
+    await safeSendForumContextMessage({ topicId }, "Dùng /unbind all để tách tất cả group khỏi shared topic này.");
     return;
   }
 

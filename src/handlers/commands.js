@@ -1,4 +1,4 @@
-import { logBackend } from "../utils/logger.js";
+import { logBackend, logBackendError } from "../utils/logger.js";
 import { normalizeSearchText } from "../utils/helpers.js";
 import {
   getSessions,
@@ -20,6 +20,8 @@ import {
   saveCredentials,
   deleteCredentials,
   recoverRelayBindingsForUser,
+  getSharedTopicBindings,
+  setSharedTopicBinding,
 } from "../models/state.js";
 import { sendMessage, sendForumMessage, tg, sendPhoto } from "../services/telegram.js";
 import { makeZalo, sendToZalo } from "../services/zalo.js";
@@ -56,6 +58,13 @@ export function parseFriendSearchCommand(text) {
   if (trimmed.toLowerCase().startsWith("/friends")) return null;
   const rest = trimmed.slice(7).trim();
   return rest || "";
+}
+
+export function parseUnbindCommand(text) {
+  const trimmed = (text || "").trim();
+  if (!trimmed.toLowerCase().startsWith("/unbind")) return null;
+  const rest = trimmed.slice(7).trim().toLowerCase();
+  return { all: rest === "all" };
 }
 
 export function parseFilterCommand(text) {
@@ -241,7 +250,6 @@ export async function handleLogout(userId, chatId) {
           message_thread_id: Number(topicId),
         });
       } catch (error) {
-        const { logBackendError } = await import("../utils/logger.js");
         logBackendError("logout_delete_forum_topic_failed", error, {
           userId: normalizedUserId,
           topicId,
@@ -253,7 +261,6 @@ export async function handleLogout(userId, chatId) {
   sessions.delete(userId);
 
   // Clean up shared topic bindings for this user
-  const { getSharedTopicBindings } = await import("../models/state.js");
   const sharedBindings = getSharedTopicBindings();
   for (const [key, info] of sharedBindings.entries()) {
     if (key.startsWith(`${normalizedUserId}:`)) {
@@ -270,10 +277,77 @@ export async function handleLogout(userId, chatId) {
   });
   saveRelayState();
   deleteCredentials(userId);
-  await sendMessage(
+  await   sendMessage(
     chatId,
     "Đã logout và xóa credentials đã lưu.\n" +
     `Đã xóa ${topicIdsToDelete.size} topic Telegram đã bind của tài khoản này.`
+  );
+}
+
+// --- Unbind all ---
+export async function handleUnbindCommand({ userId, topicId, chatId, topicName, ownerUserId }) {
+  const relayThreadTopics = getRelayThreadTopics();
+  const sharedBindings = getSharedTopicBindings();
+  const bindingKey = `${ownerUserId}:${topicName}`;
+  const binding = sharedBindings.get(bindingKey);
+  if (!binding) {
+    await sendMessage(chatId, "Không tìm thấy shared topic này trong bindings.", { message_thread_id: topicId });
+    return;
+  }
+
+  // Find all threadKeys pointing to this shared topic
+  const affectedKeys = [];
+  for (const [threadKey, info] of relayThreadTopics) {
+    if (info.topicName === topicName && info.kind === "group_shared" && String(info.topicId) === String(topicId)) {
+      affectedKeys.push(threadKey);
+    }
+  }
+
+  const createdTopics = [];
+  for (const threadKey of affectedKeys) {
+    const info = relayThreadTopics.get(threadKey);
+    if (!info) continue;
+    try {
+      const newTopic = await tg("createForumTopic", {
+        chat_id: FORUM_CHAT_ID,
+        name: threadKey.slice(0, 128),
+        icon_color: 0x6FB9F0,
+      });
+      const newTopicId = newTopic.message_thread_id;
+
+      // Properly clean up old binding and set new one
+      deleteRelayTopicInfo(threadKey, "unbind_all");
+      setRelayTopicInfo(threadKey, {
+        ...info,
+        topicId: newTopicId,
+        topicName: threadKey.slice(0, 128),
+        kind: "topic",
+      });
+
+      createdTopics.push({ threadKey, newTopicId });
+    } catch (err) {
+      logBackendError("unbind_create_topic_failed", err, { threadKey });
+    }
+  }
+
+  // Remove shared topic binding
+  sharedBindings.delete(bindingKey);
+
+  // Delete shared topic on Telegram (relayTopicThreads record already cleaned up by deleteRelayTopicInfo)
+  try {
+    await tg("deleteForumTopic", {
+      chat_id: FORUM_CHAT_ID,
+      message_thread_id: Number(topicId),
+    });
+  } catch (err) {
+    logBackendError("unbind_delete_shared_topic_failed", err, { topicId });
+  }
+
+  saveRelayState();
+  await sendMessage(
+    chatId,
+    `✅ Đã unbind tất cả group khỏi topic chung "${topicName}".\nĐã tạo ${createdTopics.length} topic riêng mới.`,
+    { message_thread_id: topicId }
   );
 }
 

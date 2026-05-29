@@ -246,6 +246,7 @@ export async function handleTelegramMessage(message) {
     }
   }
   if (text === "/debug_state") return handleDebugState(chatId);
+  if (text.startsWith("/unbind")) return sendMessage(chatId, "Dùng /unbind all trong shared topic (forum) để tách group ra khỏi topic chung.");
   if (text.startsWith("/health")) return sendMessage(chatId, "✅ Bot is running!");
   if (text.startsWith("/info")) {
     const uptime = process.uptime();

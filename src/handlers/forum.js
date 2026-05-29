@@ -16,6 +16,8 @@ import {
   getRelayTopicInfo,
   getRelayMessageIndex,
   relayStateCounts,
+  findSharedTopicBinding,
+  setSharedTopicBinding,
 } from "../models/state.js";
 import { tg, sendForumMessage, sendMessage, editMessageText, sendPhotoToForum, sendVideoToForum } from "../services/telegram.js";
 import { sendToZalo } from "../services/zalo.js";
@@ -187,16 +189,17 @@ export async function handleForumBindCommand(message, topicMapping, topicInfo) {
     }
 
     const ownerUserId = String(currentTopicInfo.userId || topicMapping.userId || message?.from?.id || "");
-    const { findRelayThreadInfoByTopicName, setRelayTopicInfo, setRelayMessageIndex, deleteRelayMessageIndex } = await import("../models/state.js");
-    const existingSharedTopicInfo = findRelayThreadInfoByTopicName(ownerUserId, normalizedTopicName);
-    const sharedTopicId = existingSharedTopicInfo?.topicId || null;
+    const { setRelayTopicInfo, setRelayMessageIndex, deleteRelayMessageIndex } = await import("../models/state.js");
 
-    if (sharedTopicId && String(sharedTopicId) === String(currentTopicInfo.topicId)) {
+    // Check if THIS topic is already bound to a shared topic with this name
+    const existingBinding = findSharedTopicBinding(ownerUserId, normalizedTopicName);
+    if (existingBinding && String(existingBinding.topicId) === String(currentTopicInfo.topicId)) {
       await safeSendForumContextMessage(topicInfo, `Topic này đã ở trong topic chung ${normalizedTopicName} rồi.`);
       return;
     }
 
-    const finalTopicId = sharedTopicId || (await tg("createForumTopic", {
+    // Use existing shared topic or create new one
+    const finalTopicId = existingBinding?.topicId || (await tg("createForumTopic", {
       chat_id: FORUM_CHAT_ID,
       name: normalizedTopicName,
       icon_color: 0x6FB9F0,
@@ -210,6 +213,11 @@ export async function handleForumBindCommand(message, topicMapping, topicInfo) {
     };
 
     setRelayTopicInfo(topicMapping.threadKey, nextTopicInfo);
+    setSharedTopicBinding(ownerUserId, normalizedTopicName, {
+      topicId: finalTopicId,
+      topicName: normalizedTopicName,
+      threadKey: topicMapping.threadKey,
+    });
     try {
       const { backupRelayStateToTelegram } = await import("../models/state.js");
       await backupRelayStateToTelegram();

@@ -251,6 +251,16 @@ export async function handleLogout(userId, chatId) {
   }
 
   sessions.delete(userId);
+
+  // Clean up shared topic bindings for this user
+  const { getSharedTopicBindings } = await import("../models/state.js");
+  const sharedBindings = getSharedTopicBindings();
+  for (const [key, info] of sharedBindings.entries()) {
+    if (key.startsWith(`${normalizedUserId}:`)) {
+      sharedBindings.delete(key);
+    }
+  }
+
   logBackend("logout_cleanup_done", {
     userId: normalizedUserId,
     removedInbox,

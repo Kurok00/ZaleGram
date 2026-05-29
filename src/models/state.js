@@ -23,6 +23,7 @@ const relayTopicThreads = new Map();
 const relayTopicAvatarRecords = new Map();
 const relayMessageIndex = new Map();
 const groupNameCache = new Map();
+const sharedTopicBindings = new Map(); // key: "userId:topicName" → { topicId, topicName, threadKey }
 
 let relayStateBackupTimer = null;
 let relayStateBackupInProgress = false;
@@ -41,6 +42,18 @@ export function getRelayTopicThreads() { return relayTopicThreads; }
 export function getRelayTopicAvatarRecords() { return relayTopicAvatarRecords; }
 export function getRelayMessageIndex() { return relayMessageIndex; }
 export function getGroupNameCache() { return groupNameCache; }
+export function getSharedTopicBindings() { return sharedTopicBindings; }
+
+export function findSharedTopicBinding(userId, topicName) {
+  const key = `${String(userId)}:${String(topicName)}`;
+  return sharedTopicBindings.get(key) || null;
+}
+
+export function setSharedTopicBinding(userId, topicName, binding) {
+  const key = `${String(userId)}:${String(topicName)}`;
+  sharedTopicBindings.set(key, binding);
+  saveRelayState();
+}
 
 // --- Relay State Counts ---
 export function relayStateCounts() {
@@ -333,6 +346,7 @@ export function applyRelayState(parsed) {
     const threads = parsed?.threads || {};
     const messages = parsed?.messages || {};
     const topicAvatars = parsed?.topicAvatars || {};
+    const sharedBindings = parsed?.sharedTopicBindings || {};
 
     logBackend("relay_state_apply_start", {
       inboxKeys: Object.keys(inboxes),
@@ -340,6 +354,7 @@ export function applyRelayState(parsed) {
       threadKeys: Object.keys(threads),
       avatarKeys: Object.keys(topicAvatars),
       messageCount: Object.keys(messages).length,
+      sharedBindingCount: Object.keys(sharedBindings).length,
     });
 
     relayInboxTopics.clear();
@@ -348,6 +363,7 @@ export function applyRelayState(parsed) {
     relayTopicThreads.clear();
     relayTopicAvatarRecords.clear();
     relayMessageIndex.clear();
+    sharedTopicBindings.clear();
 
     for (const [userId, info] of Object.entries(inboxes)) {
       if (!info?.topicId) continue;
@@ -418,6 +434,11 @@ export function applyRelayState(parsed) {
       });
     }
 
+    for (const [key, info] of Object.entries(sharedBindings)) {
+      if (!key || !info) continue;
+      sharedTopicBindings.set(key, info);
+    }
+
     logBackend("relay_state_applied", relayStateCounts());
     return true;
   } catch (error) {
@@ -432,6 +453,7 @@ export function serializeRelayState() {
   const threads = {};
   const topicAvatars = {};
   const messages = {};
+  const sharedTopicBindingsObj = {};
 
   for (const [userId, info] of relayInboxTopics.entries()) {
     inboxes[userId] = info;
@@ -453,7 +475,11 @@ export function serializeRelayState() {
     topicAvatars[topicId] = info;
   }
 
-  return { inboxes, friendLists, threads, topicAvatars, messages };
+  for (const [key, info] of sharedTopicBindings.entries()) {
+    sharedTopicBindingsObj[key] = info;
+  }
+
+  return { inboxes, friendLists, threads, topicAvatars, messages, sharedTopicBindings: sharedTopicBindingsObj };
 }
 
 // --- Disk Persistence ---

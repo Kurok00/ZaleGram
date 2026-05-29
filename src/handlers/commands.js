@@ -360,6 +360,8 @@ export async function handleUnbindCommand({ userId, topicId, chatId, topicName, 
 
   // Unbind ALL shared topics for this user
   const results = [];
+
+  // Try bindings first
   for (const [key, binding] of sharedBindings) {
     if (key.startsWith(`${ownerUserId}:`)) {
       const result = await unbindSingleSharedTopic({
@@ -367,6 +369,51 @@ export async function handleUnbindCommand({ userId, topicId, chatId, topicName, 
         sharedTopicName: binding.topicName,
         ownerUserId,
         bindingKey: key,
+        chatId,
+      });
+      results.push(result);
+    }
+  }
+
+  // Fallback: detect shared topics from relayTopicThreads (multi-threadKey) or relayThreadTopics kind
+  if (results.length === 0) {
+    const relayThreadTopics = getRelayThreadTopics();
+    const relayTopicThreads = getRelayTopicThreads();
+    const seen = new Set();
+
+    // Collect candidate shared topic IDs
+    for (const [topicId, record] of relayTopicThreads) {
+      const uniqueKeys = new Set(record.threadKeys || []);
+      if (uniqueKeys.size >= 2) {
+        // Multiple groups point to the same topic => shared topic
+        seen.add(String(topicId));
+      }
+    }
+
+    // Also check relayThreadTopics for group_shared kind flag
+    for (const [, info] of relayThreadTopics) {
+      if (info.kind === "group_shared") {
+        seen.add(String(info.topicId));
+      }
+    }
+
+    // Deduplicate by topicName + topicId to avoid unbinding same shared topic twice
+    const sharedTopics = new Map();
+    for (const [threadKey, info] of relayThreadTopics) {
+      if (info.topicId && seen.has(String(info.topicId))) {
+        const key = `${info.topicName || ""}:${info.topicId}`;
+        if (!sharedTopics.has(key)) {
+          sharedTopics.set(key, { topicName: info.topicName, topicId: info.topicId });
+        }
+      }
+    }
+
+    for (const st of sharedTopics.values()) {
+      const result = await unbindSingleSharedTopic({
+        sharedTopicId: st.topicId,
+        sharedTopicName: st.topicName,
+        ownerUserId,
+        bindingKey: null,
         chatId,
       });
       results.push(result);

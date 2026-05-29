@@ -56,6 +56,8 @@ if (!TELEGRAM_BOT_TOKEN) {
   throw new Error("Missing TELEGRAM_BOT_TOKEN in environment.");
 }
 
+const FORUM_CHAT_ID = parseChatId(process.env.TELEGRAM_FORUM_CHAT_ID);
+
 if (!fs.existsSync(CREDENTIALS_DIR)) {
   fs.mkdirSync(CREDENTIALS_DIR, { recursive: true });
 }

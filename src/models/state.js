@@ -606,11 +606,23 @@ export async function downloadTelegramFileById(fileId) {
 
   const fetch = (await import("node-fetch")).default;
   const url = `https://api.telegram.org/file/bot${TELEGRAM_BOT_TOKEN}/${fileInfo.file_path}`;
-  const res = await fetch(url);
-  if (!res.ok) {
-    throw new Error(`Failed to download Telegram file: HTTP ${res.status}`);
+  for (let i = 1; i <= 3; i++) {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) {
+        throw new Error(`Failed to download Telegram file: HTTP ${res.status}`);
+      }
+      return Buffer.from(await res.arrayBuffer());
+    } catch (err) {
+      if (i < 3) {
+        logBackend("relay_file_download_retry", { attempt: i, fileId });
+        await new Promise((r) => setTimeout(r, 1000 * i));
+      } else {
+        throw err;
+      }
+    }
   }
-  return Buffer.from(await res.arrayBuffer());
+  return null;
 }
 
 export async function restoreRelayStateFromTelegramBackup() {
@@ -693,12 +705,29 @@ export function recoverRelayBindingsForUser(userId) {
 }
 
 // --- Initialize Relay State ---
+async function restoreWithRetry(attempts = 3, delayMs = 2000) {
+  for (let i = 1; i <= attempts; i++) {
+    try {
+      const result = await restoreRelayStateFromTelegramBackup();
+      return result;
+    } catch (err) {
+      if (i < attempts) {
+        logBackend("relay_state_restore_retry", { attempt: i, maxAttempts: attempts, delayMs });
+        await new Promise((r) => setTimeout(r, delayMs * i));
+      } else {
+        throw err;
+      }
+    }
+  }
+  return false;
+}
+
 export async function initializeRelayState() {
   if (loadRelayStateFromDisk()) {
     scheduleRelayStateBackup();
   } else {
     try {
-      const restored = await restoreRelayStateFromTelegramBackup();
+      const restored = await restoreWithRetry(3, 2000);
       if (!restored) {
         logBackend("relay_state_restore_not_found", { forumChatId: FORUM_CHAT_ID });
       } else {

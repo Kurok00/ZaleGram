@@ -120,6 +120,7 @@ export function buildFriendListText(friends, page = 0, pageSize = 8) {
 
 // --- Fetch All Friends ---
 export async function fetchAllFriends(session) {
+  logBackend("fetchAllFriends_start");
   const rawFriends = await session.api.getAllFriends();
   const friends = normalizeFriendCollection(rawFriends)
     .filter((friend) => friend && friend.userId)
@@ -128,15 +129,17 @@ export async function fetchAllFriends(session) {
       userId: String(friend.userId),
     }))
     .sort((left, right) => friendDisplayName(left).localeCompare(friendDisplayName(right), "vi"));
+  logBackend("fetchAllFriends_done", { count: friends.length });
   return friends;
 }
 
 // --- Ensure Friend List Topic ---
 export async function ensureFriendListTopic(session, userId) {
+  logBackend("ensureFriendListTopic", { userId });
   const normalizedUserId = String(userId);
   const threadKey = `friend_list:${normalizedUserId}`;
   const existing = getFriendListTopicInfo(normalizedUserId) || getRelayTopicInfo(threadKey);
-  if (existing) return { topicInfo: existing, isNew: false };
+  if (existing) { logBackend("ensureFriendListTopic_exists", { topicId: existing.topicId }); return { topicInfo: existing, isNew: false }; }
 
   if (!FORUM_CHAT_ID) {
     throw new Error("TELEGRAM_FORUM_CHAT_ID is not configured.");
@@ -267,6 +270,7 @@ export async function handleFriendListCommand(userId, chatId, page = 0, sourceMe
 
 // --- Handle Friend Search Command ---
 export async function handleFriendSearchCommand(userId, chatId, keyword, sourceMessage = null) {
+  logBackend("handleFriendSearchCommand", { userId, chatId, keyword });
   const cleanedKeyword = String(keyword || "").trim();
   if (!cleanedKeyword) {
     await sendMessage(chatId, "Cách dùng: /friend <từ_khoá>. Ví dụ: /friend vi");

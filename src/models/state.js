@@ -46,18 +46,21 @@ export function getSharedTopicBindings() { return sharedTopicBindings; }
 
 export function findSharedTopicBinding(userId, topicName) {
   const key = `${String(userId)}:${String(topicName)}`;
-  return sharedTopicBindings.get(key) || null;
+  const found = sharedTopicBindings.get(key) || null;
+  logBackend("findSharedTopicBinding", { userId, topicName, found: !!found });
+  return found;
 }
 
 export function setSharedTopicBinding(userId, topicName, binding) {
   const key = `${String(userId)}:${String(topicName)}`;
   sharedTopicBindings.set(key, binding);
+  logBackend("setSharedTopicBinding", { userId, topicName, topicId: binding?.topicId });
   saveRelayState();
 }
 
 // --- Relay State Counts ---
 export function relayStateCounts() {
-  return {
+  const counts = {
     inboxes: relayInboxTopics.size,
     friendLists: relayFriendListTopics.size,
     threads: relayThreadTopics.size,
@@ -65,11 +68,15 @@ export function relayStateCounts() {
     topicAvatars: relayTopicAvatarRecords.size,
     messageIndexes: relayMessageIndex.size,
   };
+  logBackend("relayStateCounts", counts);
+  return counts;
 }
 
 // --- Avatar Records ---
 export function getRelayTopicAvatarRecord(topicId) {
-  return relayTopicAvatarRecords.get(String(topicId)) || null;
+  const found = relayTopicAvatarRecords.get(String(topicId)) || null;
+  logBackend("getRelayTopicAvatarRecord", { topicId, found: !!found });
+  return found;
 }
 
 export function setRelayTopicAvatarRecord(topicId, record) {
@@ -78,20 +85,25 @@ export function setRelayTopicAvatarRecord(topicId, record) {
     topicId: key,
     ...record,
   });
+  logBackend("setRelayTopicAvatarRecord", { topicId });
   saveRelayState();
 }
 
 export function deleteRelayTopicAvatarRecord(topicId) {
   relayTopicAvatarRecords.delete(String(topicId));
+  logBackend("deleteRelayTopicAvatarRecord", { topicId });
   saveRelayState();
 }
 
 // --- Relay Topic CRUD ---
 export function getRelayTopicInfo(threadKey) {
-  return relayThreadTopics.get(threadKey) || null;
+  const found = relayThreadTopics.get(threadKey) || null;
+  logBackend("getRelayTopicInfo", { threadKey, found: !!found, topicId: found?.topicId ?? null });
+  return found;
 }
 
 export function ensureRelayTopicRecord(topicId, base = {}) {
+  logBackend("ensureRelayTopicRecord", { topicId, kind: base.kind, hasThreadKey: !!base.threadKey });
   const key = String(topicId);
   let record = relayTopicThreads.get(key);
 
@@ -128,6 +140,7 @@ export function ensureRelayTopicRecord(topicId, base = {}) {
 }
 
 export function touchRelayTopicRecord(topicId, threadKey) {
+  logBackend("touchRelayTopicRecord", { topicId, threadKey });
   if (!topicId || !threadKey) return null;
   const key = String(topicId);
   const record = relayTopicThreads.get(key);
@@ -144,14 +157,19 @@ export function touchRelayTopicRecord(topicId, threadKey) {
 }
 
 export function getInboxTopicInfo(userId) {
-  return relayInboxTopics.get(String(userId)) || null;
+  const found = relayInboxTopics.get(String(userId)) || null;
+  logBackend("getInboxTopicInfo", { userId, found: !!found, topicId: found?.topicId ?? null });
+  return found;
 }
 
 export function getFriendListTopicInfo(userId) {
-  return relayFriendListTopics.get(String(userId)) || null;
+  const found = relayFriendListTopics.get(String(userId)) || null;
+  logBackend("getFriendListTopicInfo", { userId, found: !!found, topicId: found?.topicId ?? null });
+  return found;
 }
 
 export function findRelayThreadInfoByTopicName(userId, topicName) {
+  logBackend("findRelayThreadInfoByTopicName", { userId, topicName });
   const normalizedUserId = String(userId || "");
   const normalizedName = String(topicName || "").trim();
   if (!normalizedName) return null;
@@ -448,6 +466,7 @@ export function applyRelayState(parsed) {
 }
 
 export function serializeRelayState() {
+  logBackend("serializeRelayState_start", relayStateCounts());
   const inboxes = {};
   const friendLists = {};
   const threads = {};
@@ -479,6 +498,7 @@ export function serializeRelayState() {
     sharedTopicBindingsObj[key] = info;
   }
 
+  logBackend("serializeRelayState_done", { serializable: true });
   return { inboxes, friendLists, threads, topicAvatars, messages, sharedTopicBindings: sharedTopicBindingsObj };
 }
 
@@ -505,24 +525,35 @@ export function saveRelayState() {
 
 // --- Credentials ---
 export function saveCredentials(userId, credentials) {
+  logBackend("saveCredentials", { userId, hasCookie: !!credentials?.cookie, hasImei: !!credentials?.imei });
   fs.writeFileSync(credentialsPathOf(userId), JSON.stringify(credentials, null, 2), "utf8");
 }
 
 export function loadCredentials(userId) {
   const p = credentialsPathOf(userId);
-  if (!fs.existsSync(p)) return null;
+  if (!fs.existsSync(p)) { logBackend("loadCredentials_missing", { userId, path: p }); return null; }
   try {
     const parsed = JSON.parse(fs.readFileSync(p, "utf8"));
-    if (!parsed?.imei || !parsed?.userAgent || !parsed?.cookie) return null;
+    if (!parsed?.imei || !parsed?.userAgent || !parsed?.cookie) {
+      logBackend("loadCredentials_invalid", { userId, missing: { imei: !parsed?.imei, userAgent: !parsed?.userAgent, cookie: !parsed?.cookie } });
+      return null;
+    }
+    logBackend("loadCredentials_success", { userId });
     return parsed;
-  } catch {
+  } catch (err) {
+    logBackendError("loadCredentials_parse_error", err, { userId });
     return null;
   }
 }
 
 export function deleteCredentials(userId) {
   const p = credentialsPathOf(userId);
-  if (fs.existsSync(p)) fs.unlinkSync(p);
+  if (fs.existsSync(p)) {
+    fs.unlinkSync(p);
+    logBackend("deleteCredentials", { userId });
+  } else {
+    logBackend("deleteCredentials_skipped", { userId, reason: "not_found" });
+  }
 }
 
 // --- Telegram Backup ---
@@ -755,7 +786,6 @@ export async function autoRestoreSessions() {
     return;
   }
 
-  const { makeZalo } = await import("../services/zalo.js");
   const { ensureSessionKeepAlive } = await import("../features/keepalive.js");
   const { ensureRelayBridge } = await import("../services/relay.js");
 
@@ -775,7 +805,8 @@ export async function autoRestoreSessions() {
 
     try {
       logBackend("auto_restore_session_attempt", { userId });
-      const zalo = makeZalo();
+      const { makeZalo } = await import("../services/zalo.js");
+      const zalo = await makeZalo();
       const api = await zalo.login(credentials);
       const session = {
         api,

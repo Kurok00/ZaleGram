@@ -15,8 +15,18 @@ async function imageMetadataGetter(filePath) {
   };
 }
 
-export function makeZalo() {
-  return new Zalo({ imageMetadataGetter });
+export async function makeZalo() {
+  let ZaloClass;
+  if (process.env.MOCK_ZALO === 'true' || process.env.MOCK_ZALO === '1') {
+    const mod = await import("../../tests/mock-zalo.js");
+    ZaloClass = mod.MockZalo || mod.default;
+    logBackend("makeZalo_mock", { mockModule: "../../tests/mock-zalo.js" });
+  } else {
+    const mod = await import("zca-js");
+    ZaloClass = mod.Zalo;
+    logBackend("makeZalo_real");
+  }
+  return new ZaloClass({ imageMetadataGetter });
 }
 
 export async function sendToZalo(session, payload, threadId, threadType) {
@@ -82,6 +92,7 @@ export async function resolveGroupName(session, userId, message) {
 }
 
 export async function fetchAllFriends(session) {
+  logBackend("fetchAllFriends_from_zalo", {});
   const rawFriends = await session.api.getAllFriends();
   const { normalizeFriendCollection } = await import("../features/friends.js");
   const friends = normalizeFriendCollection(rawFriends)
@@ -115,6 +126,7 @@ export async function fetchZaloAvatarSource(session, avatarTarget) {
     return normalizeAvatarSource(groupInfo?.fullAvt || groupInfo?.avt || groupInfo?.avatar);
   }
 
+  logBackend("fetchZaloAvatarSource", { threadId: avatarTarget.threadId, threadType: avatarTarget.threadType });
   if (typeof session.api.getUserInfo !== "function") return null;
   const userInfoResponse = await session.api.getUserInfo(avatarTarget.threadId);
   const profile =

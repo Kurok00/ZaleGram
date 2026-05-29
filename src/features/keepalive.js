@@ -2,7 +2,8 @@ import { logBackend, logBackendError } from "../utils/logger.js";
 import { ZALO_KEEPALIVE_INTERVAL_MS } from "../config/env.js";
 
 export function stopSessionKeepAlive(session) {
-  if (!session?.keepAliveTimer) return;
+  if (!session?.keepAliveTimer) { logBackend("stopSessionKeepAlive_skipped", { reason: "no_timer" }); return; }
+  logBackend("stopSessionKeepAlive", { hadTimer: true });
   clearInterval(session.keepAliveTimer);
   session.keepAliveTimer = null;
   session.keepAliveInFlight = false;

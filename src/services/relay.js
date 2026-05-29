@@ -97,42 +97,52 @@ export function refreshRelayTopicMetadata(threadKey, message, userId) {
 
 // --- Resolve Target Thread Key ---
 export function resolveTelegramForumTargetThreadKey(message, topicMapping) {
+  logBackend("resolveTelegramForumTargetThreadKey", { hasMessage: !!message, hasMapping: !!topicMapping });
   const relayMessageIndex = getRelayMessageIndex();
   const replyInfo = topicInfoForReply(message, relayMessageIndex);
   if (replyInfo?.threadKey) {
     const replyThreadInfo = getRelayTopicInfo(replyInfo.threadKey);
     if (replyThreadInfo) {
+      logBackend("resolveTelegramForumTargetThreadKey_matched", { source: "replyInfo", threadKey: replyInfo.threadKey });
       return replyInfo.threadKey;
     }
   }
 
   if (topicMapping?.lastThreadKey && getRelayTopicInfo(topicMapping.lastThreadKey)) {
+    logBackend("resolveTelegramForumTargetThreadKey_matched", { source: "lastThreadKey", threadKey: topicMapping.lastThreadKey });
     return topicMapping.lastThreadKey;
   }
 
   if (topicMapping?.primaryThreadKey && getRelayTopicInfo(topicMapping.primaryThreadKey)) {
+    logBackend("resolveTelegramForumTargetThreadKey_matched", { source: "primaryThreadKey", threadKey: topicMapping.primaryThreadKey });
     return topicMapping.primaryThreadKey;
   }
 
   if (topicMapping?.threadKey && getRelayTopicInfo(topicMapping.threadKey)) {
+    logBackend("resolveTelegramForumTargetThreadKey_matched", { source: "threadKey", threadKey: topicMapping.threadKey });
     return topicMapping.threadKey;
   }
 
   if (Array.isArray(topicMapping?.threadKeys)) {
     for (const threadKey of topicMapping.threadKeys) {
-      if (getRelayTopicInfo(threadKey)) return threadKey;
+      if (getRelayTopicInfo(threadKey)) {
+        logBackend("resolveTelegramForumTargetThreadKey_matched", { source: "threadKeys[]", threadKey });
+        return threadKey;
+      }
     }
   }
 
+  logBackend("resolveTelegramForumTargetThreadKey_miss", {});
   return null;
 }
 
 // --- Ensure Topics ---
 export async function ensureInboxTopic(session, userId, message = null) {
+  logBackend("ensureInboxTopic", { userId, hasMessage: !!message });
   const inboxKey = message ? inboxKeyForZaloMessage(userId, message) : `inbox:${String(userId)}`;
   const fallbackTopicName = message ? inboxTopicNameForZaloMessage(userId, message) : `Inbox ${userId}`;
   let topicInfo = getInboxTopicInfo(inboxKey);
-  if (topicInfo) return topicInfo;
+  if (topicInfo) { logBackend("ensureInboxTopic_exists", { inboxKey, topicId: topicInfo.topicId }); return topicInfo; }
 
   if (!FORUM_CHAT_ID) {
     throw new Error("TELEGRAM_FORUM_CHAT_ID is not configured.");
@@ -148,11 +158,13 @@ export async function ensureInboxTopic(session, userId, message = null) {
     topicName: createdTopic.name || fallbackTopicName,
   };
   setInboxTopicInfo(inboxKey, topicInfo);
+  logBackend("ensureInboxTopic_created", { inboxKey, topicId: topicInfo.topicId, topicName: topicInfo.topicName });
   return topicInfo;
 }
 
 // --- Rebuild Topic Mappings ---
 export function rebuildTopicMappings() {
+  logBackend("rebuildTopicMappings_start");
   const relayTopicThreads = getRelayTopicThreads();
   const relayInboxTopics = getRelayInboxTopics();
   const relayFriendListTopics = getRelayFriendListTopics();
@@ -184,6 +196,7 @@ export function rebuildTopicMappings() {
       threadKey,
     });
   }
+  logBackend("rebuildTopicMappings_done", { topicCount: relayTopicThreads.size });
 }
 
 // --- Cleanup Duplicate Topics ---
@@ -387,6 +400,7 @@ export async function syncGroupTopicName(session, userId, message, topicInfo) {
 
 // --- Send Zalo Relay to Telegram Topic ---
 export async function sendZaloRelayToTelegramTopic(message, destinationTopicInfo, caption) {
+  logBackend("sendZaloRelayToTelegramTopic", { topicId: destinationTopicInfo?.topicId, captionLen: (caption || "").length });
   const { extractZaloMediaFromMessage, messageCaptionFromContent } = await import("../utils/formatting.js");
   let sentMessage = null;
   const media = extractZaloMediaFromMessage(message);
@@ -445,7 +459,7 @@ export async function ensureGroupTopic(session, userId, message) {
 
   const { resolveGroupName } = await import("./zalo.js");
   const { refreshTelegramTopicAvatar } = await import("../features/avatar.js");
-  const groupName = await resolveGroupName(session, message);
+  const groupName = await resolveGroupName(session, userId, message);
   const topicName = `Nhóm: ${groupName}`.slice(0, 128);
 
   const createdTopic = await tg("createForumTopic", {

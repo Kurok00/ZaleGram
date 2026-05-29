@@ -105,7 +105,7 @@ export async function handleLogin(userId, chatId) {
     await sendMessage(chatId, "Bắt đầu tạo QR đăng nhập Zalo...");
 
     const { LoginQRCallbackEventType } = await import("zca-js");
-    const zalo = makeZalo();
+    const zalo = await makeZalo();
     let latestCredentials = null;
 
     const api = await zalo.loginQR({}, async (event) => {
@@ -202,6 +202,7 @@ export async function handleLogin(userId, chatId) {
 
 // --- Status ---
 export async function handleStatus(userId, chatId) {
+  logBackend("handleStatus", { userId, chatId });
   const { ensureSession } = await import("./messages.js");
   const sessions = getSessions();
   const session = (await ensureSession(userId, chatId)) || sessions.get(userId);
@@ -366,6 +367,7 @@ export async function unbindSingleSharedTopic({ sharedTopicId, sharedTopicName, 
 }
 
 export async function handleUnbindCommand({ userId, topicId, chatId, topicName, ownerUserId }) {
+  logBackend("handleUnbindCommand", { userId, topicId, chatId, topicName, ownerUserId });
   const sharedBindings = getSharedTopicBindings();
 
   // Unbind a single shared topic
@@ -466,6 +468,7 @@ export async function handleUnbindCommand({ userId, topicId, chatId, topicName, 
 
 // --- Refresh ---
 export async function handleRefresh(userId, chatId) {
+  logBackend("handleRefresh", { userId, chatId });
   const { validateAndRepairTopics } = await import("../features/validator.js");
   const report = await validateAndRepairTopics(userId, chatId);
   let text = `✅ /refresh hoàn tất.\nKiểm tra ${report.checked} topics.`;
@@ -486,6 +489,7 @@ export async function handleRefresh(userId, chatId) {
 
 // --- Debug State ---
 export function handleDebugState(chatId) {
+  logBackend("handleDebugState", { chatId });
   const relayThreadTopics = getRelayThreadTopics();
   const relayTopicThreads = getRelayTopicThreads();
   const threadsCount = relayThreadTopics.size;

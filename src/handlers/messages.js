@@ -99,11 +99,13 @@ export function buildMenuText({ intro = "", session = null, userId = null } = {}
 }
 
 export async function sendMenu(chatId, options = {}) {
+  logBackend("sendMenu", { chatId, hasIntro: !!options.intro });
   await sendMessage(chatId, buildMenuText(options), { reply_markup: buildMenuKeyboard() });
 }
 
 // --- Ensure Session ---
 export async function ensureSession(userId, chatId) {
+  logBackend("ensureSession", { userId, chatId });
   const sessions = getSessions();
   const existing = sessions.get(userId);
   if (existing) {
@@ -122,7 +124,7 @@ export async function ensureSession(userId, chatId) {
   }
 
   try {
-    const zalo = makeZalo();
+    const zalo = await makeZalo();
     const api = await zalo.login(credentials);
     const session = {
       api,

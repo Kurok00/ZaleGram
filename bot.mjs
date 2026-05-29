@@ -68,6 +68,14 @@ const RELAY_STATE_PATH = path.join(REPO_ROOT, "relay-state.json");
 const RELAY_STATE_BACKUP_FILE_NAME = "zalegram-relay-state.json";
 const RELAY_STATE_BACKUP_CAPTION = "ZaleGram relay state backup";
 const REPLAY_BIND_HINT = "Dùng /bind bằng cách reply vào tin nhắn này để tạo topic riêng.";
+const POLLING_CONFLICT_BACKOFF_MS = Number(process.env.POLLING_CONFLICT_BACKOFF_MS || 30_000);
+const POLLING_CONFLICT_LOG_INTERVAL_MS = Number(process.env.POLLING_CONFLICT_LOG_INTERVAL_MS || 60_000);
+const RENDER_KEEPALIVE_INTERVAL_MS = Number(process.env.RENDER_KEEPALIVE_INTERVAL_MS || 9 * 60 * 1000);
+const RENDER_KEEPALIVE_URL = String(
+  process.env.RENDER_KEEPALIVE_URL || process.env.RENDER_EXTERNAL_URL || ""
+).trim();
+const ZALO_KEEPALIVE_INTERVAL_MS = Number(process.env.ZALO_KEEPALIVE_INTERVAL_MS || 30 * 60 * 1000);
+const OUTGOING_ECHO_WINDOW_MS = Number(process.env.OUTGOING_ECHO_WINDOW_MS || 8_000);
 
 function isTelegramPollingConflict(error) {
   return (

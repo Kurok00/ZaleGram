@@ -2557,45 +2557,63 @@ async function handleForumBindCommand(message, topicMapping, topicInfo) {
     if (!normalizedTopicName) {
       await safeSendForumContextMessage(
         topicInfo,
-        "Dùng /bind [newtopicname] trong topic này để đổi tên topic hiện tại."
+        "Dùng /bind [newtopicname] trong topic này để gộp group hiện tại vào topic chung cùng tên đó."
       );
       return;
     }
 
-    if (!topicInfo?.topicId) {
-      await safeSendForumContextMessage(topicInfo, "Topic hiện tại chưa có message_thread_id hợp lệ để bind lại.");
+    const currentTopicInfo = getRelayTopicInfo(topicMapping.threadKey);
+    if (!currentTopicInfo?.topicId) {
+      await safeSendForumContextMessage(topicInfo, "Topic hiện tại chưa có metadata relay hợp lệ để bind lại.");
       return;
     }
 
-    const currentTopicInfo = getRelayTopicInfo(topicMapping.threadKey) || topicInfo;
-    if (currentTopicInfo.topicName === normalizedTopicName) {
-      await safeSendForumContextMessage(topicInfo, `Topic này đã có tên ${normalizedTopicName} rồi.`);
+    const ownerUserId = String(currentTopicInfo.userId || topicMapping.userId || message?.from?.id || "");
+    const existingSharedTopicInfo = findRelayThreadInfoByTopicName(ownerUserId, normalizedTopicName);
+    const sharedTopicId = existingSharedTopicInfo?.topicId || null;
+
+    if (sharedTopicId && String(sharedTopicId) === String(currentTopicInfo.topicId)) {
+      await safeSendForumContextMessage(topicInfo, `Topic này đã ở trong topic chung ${normalizedTopicName} rồi.`);
       return;
     }
 
-    await tg("editForumTopic", {
+    const finalTopicId = sharedTopicId || (await tg("createForumTopic", {
       chat_id: FORUM_CHAT_ID,
-      message_thread_id: topicInfo.topicId,
       name: normalizedTopicName,
-    });
+      icon_color: 0x6FB9F0,
+    })).message_thread_id;
 
     const nextTopicInfo = {
       ...currentTopicInfo,
-      topicId: topicInfo.topicId,
+      topicId: finalTopicId,
       topicName: normalizedTopicName,
-      kind: currentTopicInfo.kind || "thread",
+      kind: "group_shared",
     };
 
     setRelayTopicInfo(topicMapping.threadKey, nextTopicInfo);
     try {
       await backupRelayStateToTelegram();
     } catch (error) {
-      logBackendError("bind_thread_rename_backup_failed", error, {
+      logBackendError("bind_group_shared_backup_failed", error, {
         threadKey: topicMapping.threadKey,
+        targetTopicId: finalTopicId,
       });
     }
 
-    await safeSendForumContextMessage(topicInfo, `Đã đổi tên topic này thành ${normalizedTopicName}.`);
+    await sendForumMessage(finalTopicId, `🟢 Topic chung đã nhận thêm group này: ${normalizedTopicName}`);
+    await safeSendForumContextMessage(topicInfo, `Đã bind group này vào topic chung ${normalizedTopicName}. Topic cũ sẽ bị xoá.`);
+
+    if (String(currentTopicInfo.topicId) !== String(finalTopicId)) {
+      try {
+        await tg("deleteForumTopic", {
+          chat_id: FORUM_CHAT_ID,
+          message_thread_id: currentTopicInfo.topicId,
+        });
+      } catch (err) {
+        console.error("Không thể xoá topic cũ sau khi gộp:", err);
+      }
+    }
+
     return;
   }
 
@@ -2739,6 +2757,11 @@ async function handleTelegramForumMessage(message) {
     if (text || hasMedia) {
       await sendForumMessage(topicId, "Dùng các nút trong Friend List topic để chọn bạn bè hoặc gõ /friends để tải lại danh sách.");
     }
+    return;
+  }
+
+  if (text.startsWith("/menu")) {
+    await handleHelp(chatId);
     return;
   }
 

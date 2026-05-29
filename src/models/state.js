@@ -695,7 +695,7 @@ export async function autoRestoreSessions() {
 
   const { makeZalo } = await import("../services/zalo.js");
   const { ensureSessionKeepAlive } = await import("../features/keepalive.js");
-  const { ensureRelayBridge } = await import("./relay.js");
+  const { ensureRelayBridge } = await import("../services/relay.js");
 
   const files = fs.readdirSync(CREDENTIALS_DIR).filter((f) => f.endsWith(".json"));
   logBackend("auto_restore_sessions_start", { count: files.length, files });

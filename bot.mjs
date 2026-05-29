@@ -229,6 +229,81 @@ async function sendToZalo(session, payload, threadId, threadType) {
   return res;
 }
 
+function buildStatusSummary(session, userId) {
+  if (!session) {
+    return "Bạn chưa đăng nhập Zalo.";
+  }
+
+  const normalizedUserId = String(userId);
+  const userTopicCount = Array.from(relayThreadTopics.values()).filter(
+    (info) => String(info?.userId || "") === normalizedUserId
+  ).length;
+  const userInboxCount = Array.from(relayInboxTopics.keys()).filter(
+    (inboxKey) =>
+      inboxKey === normalizedUserId ||
+      inboxKey === `inbox:${normalizedUserId}` ||
+      inboxKey.startsWith(`${normalizedUserId}:`)
+  ).length;
+
+  return (
+    `Đang đăng nhập Zalo.\n` +
+    `Thời điểm tạo phiên: ${session.createdAt}\n` +
+    `Inbox topic đã map: ${userInboxCount}\n` +
+    `Forum topics đã map: ${userTopicCount}`
+  );
+}
+
+function buildBotInfoSummary() {
+  return `Bot version: 1.0.0\nUptime: ${Math.floor(process.uptime())}s`;
+}
+
+function buildMenuKeyboard() {
+  return {
+    inline_keyboard: [
+      [
+        { text: "📋 Menu", callback_data: "cmd_menu" },
+        { text: "🔐 Đăng nhập Zalo", callback_data: "cmd_login" },
+        { text: "📊 Trạng thái", callback_data: "cmd_status" },
+      ],
+      [
+        { text: "🚪 Đăng xuất", callback_data: "cmd_logout" },
+        { text: "❤️ Health check", callback_data: "cmd_health" },
+      ],
+      [
+        { text: "ℹ️ Thông tin bot", callback_data: "cmd_info" },
+        { text: "🐛 Debug state", callback_data: "cmd_debug" },
+      ],
+      [
+        { text: "👥 Friend List", callback_data: "cmd_friends" },
+        { text: "♻️ Recover topics", callback_data: "cmd_recover_topics" },
+      ],
+    ],
+  };
+}
+
+function buildMenuText({ intro = "", session = null, userId = null } = {}) {
+  const parts = [];
+  if (intro) parts.push(intro.trim());
+  parts.push("🤖 ZaleGram — Menu");
+  parts.push(`📊 Status\n${buildStatusSummary(session, userId)}`);
+  parts.push(`ℹ️ Info\n${buildBotInfoSummary()}`);
+  parts.push(
+    "Chọn lệnh bên dưới hoặc gõ trực tiếp:\n" +
+      "/menu: mở menu lệnh.\n" +
+      "/login: đăng nhập Zalo bằng QR.\n" +
+      "/status: xem trạng thái phiên.\n" +
+      "/friends [keyword|page]: mở Friend List hoặc tìm bạn gần đúng theo từ khoá.\n" +
+      "/friend <keyword>: tìm bạn theo từ khoá, ví dụ /friend vi.\n" +
+      "/filter [name]: dọn mapping/topic trùng (mặc định strict).\n" +
+      "/recover_topics: tạo lại các forum topic đã map."
+  );
+  return parts.join("\n\n");
+}
+
+async function sendMenu(chatId, options = {}) {
+  await sendMessage(chatId, buildMenuText(options), { reply_markup: buildMenuKeyboard() });
+}
+
 function applyRelayState(parsed) {
   try {
     const inboxes = parsed?.inboxes || {};

@@ -151,6 +151,14 @@ export async function handleLogin(userId, chatId) {
     saveRelayState();
     await ensureRelayBridge(session, userId, chatId);
 
+    // Start avatar auto-sync in background
+    try {
+      const { startAvatarAutoSync } = await import("../features/avatar.js");
+      startAvatarAutoSync(session, userId);
+    } catch (err) {
+      logBackendError("login_start_avatar_auto_sync_failed", err);
+    }
+
     // Auto-validate & repair topics
     let validationNote = "";
     try {
@@ -276,6 +284,12 @@ export async function handleLogout(userId, chatId) {
       }
     }
   }
+
+  // Stop avatar auto-sync
+  try {
+    const { stopAvatarAutoSync } = await import("../features/avatar.js");
+    stopAvatarAutoSync(session, userId);
+  } catch {}
 
   sessions.delete(userId);
 

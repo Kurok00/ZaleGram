@@ -484,7 +484,7 @@ export async function ensureGroupTopic(session, userId, message) {
 }
 
 // --- Ensure Direct Topic ---
-export async function ensureDirectTopic(userId, message) {
+export async function ensureDirectTopic(session, userId, message) {
   const threadKey = threadKeyForZaloMessage(userId, message);
   const existing = getRelayTopicInfo(threadKey);
   if (existing) return { topicInfo: existing, isNew: false };
@@ -663,7 +663,7 @@ export async function ensureRelayBridge(session, userId, chatId) {
         if (boundTopicInfo) refreshRelayTopicMetadata(threadKey, message, userId);
         const { topicInfo, isNew } = boundTopicInfo
           ? { topicInfo: boundTopicInfo, isNew: false }
-          : await ensureDirectTopic(userId, message);
+          : await ensureDirectTopic(session, userId, message);
         destinationTopicInfo = topicInfo;
         if (isNew) {
           await sendForumMessage(topicInfo.topicId,
@@ -736,7 +736,7 @@ export async function ensureRelayBridge(session, userId, chatId) {
           });
         } else {
           deleteRelayTopicInfo(threadKey, "telegram_message_thread_not_found");
-          const { topicInfo: directTopicInfo } = await ensureDirectTopic(userId, message);
+          const { topicInfo: directTopicInfo } = await ensureDirectTopic(session, userId, message);
           destinationTopicInfo = directTopicInfo;
           sentMessage = await sendZaloRelayToTelegramTopic(
             message,

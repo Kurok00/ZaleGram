@@ -94,6 +94,26 @@ const RENDER_KEEPALIVE_URL = String(
 const ZALO_KEEPALIVE_INTERVAL_MS = Number(process.env.ZALO_KEEPALIVE_INTERVAL_MS || 30 * 60 * 1000);
 const OUTGOING_ECHO_WINDOW_MS = Number(process.env.OUTGOING_ECHO_WINDOW_MS || 8_000);
 
+const relayInboxTopics = new Map();
+const relayFriendListTopics = new Map();
+const relayThreadTopics = new Map();
+const relayTopicThreads = new Map();
+const relayMessageIndex = new Map();
+const groupNameCache = new Map();
+let relayStateBackupTimer = null;
+let relayStateBackupInProgress = false;
+let relayStateBackupQueued = false;
+
+class TelegramApiError extends Error {
+  constructor(method, data) {
+    super(`Telegram API error (${method}): ${data?.description || "unknown"}`);
+    this.name = "TelegramApiError";
+    this.method = method;
+    this.errorCode = data?.error_code || null;
+    this.description = data?.description || null;
+  }
+}
+
 function isTelegramPollingConflict(error) {
   return (
     error instanceof TelegramApiError &&

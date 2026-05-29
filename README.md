@@ -240,14 +240,17 @@ await api.sendMessage({ msg: "Xin chào" }, threadId, threadType);
 
 ## 6) Hướng dẫn sử dụng tính năng gửi tin
 
+- `/menu` hoặc `/help`: mở menu lệnh chính, kèm trạng thái phiên và thông tin bot.
+- Sau khi `/login` thành công, bot sẽ tự gửi menu + status/info tóm tắt để bạn vào luồng nhanh.
 - `/friends` hoặc nút **Friend List**: mở một Topic "Friend List" trong Forum Telegram. Dùng các nút để duyệt và chọn bạn bè.
 - `/friends <từ_khoá>`: tìm bạn gần đúng theo tên/username/số điện thoại/userId ngay trong Friend List để mở inbox nhanh.
 - `/friend <từ_khoá>`: tìm bạn nhanh theo tên/số điện thoại/userId. Ví dụ: `/friend vi`.
 - Mở topic riêng cho một bạn bè: nhấn tên bạn trong Friend List → bot sẽ tạo (hoặc mở) một Topic riêng cho bạn đó. Gõ hoặc gửi file trong Topic đó để gửi trực tiếp sang Zalo người bạn đã chọn.
-- Gửi tin trực tiếp tới người bất kỳ: nếu bạn đã nhận tin từ người đó trước đó trong Inbox topic, reply vào tin nhắn Zalo trong Inbox với `/bind` để tách thành Topic riêng; từ Topic đó gửi tin sẽ chuyển thẳng sang Zalo.
+- Gửi tin trực tiếp tới người bất kỳ: nếu bạn đã nhận tin từ người đó trước đó trong Inbox topic, reply vào tin nhắn Zalo trong Inbox với `/bind [tên_topic]` để tách thành Topic riêng; từ Topic đó gửi tin sẽ chuyển thẳng sang Zalo.
+- Trong topic nhóm hoặc topic direct đã được relay, `/bind [tên_topic]` sẽ chuyển group hiện tại vào topic chung cùng tên mới, tạo topic đó nếu chưa có, rồi xoá topic cũ sau khi bind xong.
 - `/filter` (hoặc `/filter name`): rà soát và dọn mapping topic trùng lặp (duplicate) trong trạng thái relay. Dùng `name` khi muốn gom theo tên topic.
 - Gửi media từ Telegram sang Zalo: gửi ảnh/video/file vào Topic, bot sẽ tải xuống và gửi sang Zalo (lưu ý giới hạn 20MB khi tải từ Telegram).
-- Nhận tin tự gửi từ Zalo: bot sẽ hiển thị cả tin bạn gửi từ thiết bị khác. Để tránh vòng lặp (bot gửi → Zalo → bot), bot tự động phát hiện và lọc các tin xuất phát trực tiếp từ các tin bot vừa gửi từ Telegram trong khoảng thời gian ngắn.
+- Nhận tin tự gửi từ Zalo: bot sẽ hiển thị cả tin bạn gửi từ thiết bị khác. Để tránh vòng lặp (bot gửi → Zalo → bot), bot chỉ lọc những echo rất gần từ Telegram->Zalo, còn self message hợp lệ từ máy khác vẫn được relay.
 
 Ví dụ nhanh:
 
@@ -257,6 +260,7 @@ Ví dụ nhanh:
 4. Gõ tin trong Topic đó → tin sẽ được gửi sang Zalo cho bạn ấy.
 5. Hoặc gõ `/friend vi` để lọc nhanh danh sách bạn có chữ "vi" rồi chọn.
 6. Khi có nhiều topic trùng, gõ `/filter` để dọn duplicate mapping.
+7. Trong topic nhóm, gõ `/bind perfume_group` để đổi tên topic hiện tại theo nhóm sale của bạn.
 
 
 ---

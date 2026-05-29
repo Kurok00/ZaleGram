@@ -44,7 +44,7 @@ session.api.listener.on("message", async (message) => {
 session.api.listener.start({ retryOnClose: true });
 ```
 
-Bot relay cả tin nhắn từ người gửi và tin nhắn tự gửi (`message.isSelf`) vào cùng topic để giữ ngữ cảnh hội thoại. Mỗi thread được map theo key:
+Bot relay cả tin nhắn từ người gửi và tin nhắn tự gửi (`message.isSelf`) vào cùng topic để giữ ngữ cảnh hội thoại. Bot chỉ chặn những echo rất gần với tin vừa relay từ Telegram sang Zalo để tránh vòng lặp. Mỗi thread được map theo key:
 
 ```text
 <telegram_user_id>:<zalo_thread_type>:<zalo_thread_id>
@@ -62,8 +62,9 @@ Luồng relay:
 2. Nếu chưa bind:
    - Thread cá nhân: bot tự tạo topic `Zalo: <tên người gửi>` và bind ngay.
    - Thread group: bot tự tạo topic `Nhóm: <tên nhóm>` và bind ngay.
-3. `/bind` vẫn được giữ để tương thích các Inbox topic cũ.
+3. `/bind [newtopicname]` dùng được cho Inbox topic (reply để tách topic riêng) và cho topic nhóm/direct đã relay để gộp group hiện tại vào topic chung cùng tên, tạo topic đó nếu chưa có, rồi xoá topic cũ sau khi bind xong.
 4. `/friends` mở topic `Friend List`, lấy toàn bộ bạn bè từ `getAllFriends()`, rồi hiển thị nút chọn để mở hoặc tái sử dụng topic chat direct cho từng friend.
+5. `/menu` là lối vào menu chính, hiển thị status/info và các nút thao tác nhanh.
 
 State relay gồm:
 

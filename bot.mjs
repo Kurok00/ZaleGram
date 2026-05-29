@@ -59,70 +59,6 @@ const RELAY_STATE_BACKUP_FILE_NAME = "zalegram-relay-state.json";
 const RELAY_STATE_BACKUP_CAPTION = "ZaleGram relay state backup";
 const REPLAY_BIND_HINT = "Dùng /bind bằng cách reply vào tin nhắn này để tạo topic riêng.";
 
-function parseChatId(value) {
-  const trimmed = String(value || "").trim();
-  if (!trimmed) return null;
-
-  const asNumber = Number(trimmed);
-  return Number.isNaN(asNumber) ? trimmed : asNumber;
-}
-
-const FORUM_CHAT_ID = parseChatId(process.env.TELEGRAM_FORUM_CHAT_ID);
-const TELEGRAM_STATE_BACKUP_TOPIC_ID = parseChatId(process.env.TELEGRAM_STATE_BACKUP_TOPIC_ID);
-const relayInboxTopics = new Map();
-const relayFriendListTopics = new Map();
-const relayThreadTopics = new Map();
-const relayTopicThreads = new Map();
-const relayMessageIndex = new Map();
-const groupNameCache = new Map();
-let relayStateBackupTimer = null;
-let relayStateBackupInProgress = false;
-let relayStateBackupQueued = false;
-const POLLING_CONFLICT_BACKOFF_MS = Number(process.env.POLLING_CONFLICT_BACKOFF_MS || 30_000);
-const POLLING_CONFLICT_LOG_INTERVAL_MS = Number(process.env.POLLING_CONFLICT_LOG_INTERVAL_MS || 60_000);
-const RENDER_KEEPALIVE_INTERVAL_MS = Number(process.env.RENDER_KEEPALIVE_INTERVAL_MS || 9 * 60 * 1000);
-const RENDER_KEEPALIVE_URL = String(
-  process.env.RENDER_KEEPALIVE_URL || process.env.RENDER_EXTERNAL_URL || ""
-).trim();
-const ZALO_KEEPALIVE_INTERVAL_MS = Number(process.env.ZALO_KEEPALIVE_INTERVAL_MS || 30 * 60 * 1000);
-
-function logBackend(event, details = {}) {
-  const payload = {
-    event,
-    ts: new Date().toISOString(),
-    ...details,
-  };
-  console.log(`[ZaleGram] ${JSON.stringify(payload)}`);
-}
-
-function logBackendError(event, error, details = {}) {
-  logBackend(event, {
-    ...details,
-    error: String(error?.message || error),
-    stack: error?.stack || null,
-  });
-}
-
-function relayStateCounts() {
-  return {
-    inboxes: relayInboxTopics.size,
-    friendLists: relayFriendListTopics.size,
-    threads: relayThreadTopics.size,
-    topicMappings: relayTopicThreads.size,
-    messageIndexes: relayMessageIndex.size,
-  };
-}
-
-class TelegramApiError extends Error {
-  constructor(method, data) {
-    super(`Telegram API error (${method}): ${data?.description || "unknown"}`);
-    this.name = "TelegramApiError";
-    this.method = method;
-    this.errorCode = data?.error_code || null;
-    this.description = data?.description || null;
-  }
-}
-
 function isTelegramPollingConflict(error) {
   return (
     error instanceof TelegramApiError &&
@@ -198,7 +134,7 @@ function recordOutgoingToZalo(session, threadId, threadType, msgPayload) {
     const hash = JSON.stringify({ threadId: String(threadId), threadType: String(threadType), msg: msgText, attachments });
     session.recentOutgoing.push({ hash, ts: Date.now() });
     // keep small window
-    const cutoff = Date.now() - 30_000;
+    const cutoff = Date.now() - OUTGOING_ECHO_WINDOW_MS;
     session.recentOutgoing = session.recentOutgoing.filter((e) => e.ts >= cutoff);
   } catch (err) {
     // ignore
@@ -212,7 +148,7 @@ function isLikelyLoop(session, message) {
     const media = extractZaloMediaFromMessage(message);
     const attachments = media ? `${media.kind}:${String(media.source || "")}` : "";
     const hash = JSON.stringify({ threadId: String(message.threadId), threadType: String(message.type), msg: String(msgText), attachments });
-    const cutoff = Date.now() - 30_000;
+    const cutoff = Date.now() - OUTGOING_ECHO_WINDOW_MS;
     return session.recentOutgoing.some((e) => e.hash === hash && e.ts >= cutoff);
   } catch (err) {
     return false;
@@ -253,9 +189,10 @@ function applyRelayState(parsed) {
         topicId: info.topicId,
         topicName: info.topicName || null,
       });
-      relayTopicThreads.set(String(info.topicId), {
+      ensureRelayTopicRecord(String(info.topicId), {
         kind: "inbox",
         userId: String(userId),
+        topicName: info.topicName || null,
       });
     }
 
@@ -265,9 +202,10 @@ function applyRelayState(parsed) {
         topicId: info.topicId,
         topicName: info.topicName || null,
       });
-      relayTopicThreads.set(String(info.topicId), {
+      ensureRelayTopicRecord(String(info.topicId), {
         kind: "friend_list",
         userId: String(userId),
+        topicName: info.topicName || null,
       });
     }
 
@@ -281,9 +219,10 @@ function applyRelayState(parsed) {
         threadId: info.threadId ?? null,
         kind: info.kind || "thread",
       });
-      relayTopicThreads.set(String(info.topicId), {
+      ensureRelayTopicRecord(String(info.topicId), {
         kind: info.kind || "thread",
         userId: String(info.userId || ""),
+        topicName: info.topicName || null,
         threadKey,
       });
     }
@@ -529,12 +468,109 @@ function getRelayTopicInfo(threadKey) {
   return relayThreadTopics.get(threadKey) || null;
 }
 
+function ensureRelayTopicRecord(topicId, base = {}) {
+  const key = String(topicId);
+  let record = relayTopicThreads.get(key);
+
+  if (!record) {
+    record = {
+      kind: base.kind || "thread",
+      userId: base.userId != null ? String(base.userId) : "",
+      topicName: base.topicName || null,
+      threadKey: base.threadKey || null,
+      primaryThreadKey: base.threadKey || null,
+      lastThreadKey: base.threadKey || null,
+      threadKeys: [],
+    };
+    relayTopicThreads.set(key, record);
+  }
+
+  if (base.kind) record.kind = base.kind;
+  if (base.userId != null) record.userId = String(base.userId);
+  if (base.topicName !== undefined) record.topicName = base.topicName || null;
+  if (!Array.isArray(record.threadKeys)) record.threadKeys = [];
+
+  if (base.threadKey) {
+    if (!record.threadKeys.includes(base.threadKey)) {
+      record.threadKeys.push(base.threadKey);
+    }
+    if (!record.primaryThreadKey) {
+      record.primaryThreadKey = base.threadKey;
+    }
+    record.lastThreadKey = base.threadKey;
+  }
+
+  record.threadKey = record.lastThreadKey || record.primaryThreadKey || null;
+  return record;
+}
+
+function touchRelayTopicRecord(topicId, threadKey) {
+  if (!topicId || !threadKey) return null;
+  const key = String(topicId);
+  const record = relayTopicThreads.get(key);
+  if (!record) return null;
+
+  if (!Array.isArray(record.threadKeys)) record.threadKeys = [];
+  if (!record.threadKeys.includes(threadKey)) {
+    record.threadKeys.push(threadKey);
+  }
+  if (!record.primaryThreadKey) record.primaryThreadKey = threadKey;
+  record.lastThreadKey = threadKey;
+  record.threadKey = record.lastThreadKey || record.primaryThreadKey || null;
+  return record;
+}
+
 function getInboxTopicInfo(userId) {
   return relayInboxTopics.get(String(userId)) || null;
 }
 
 function getFriendListTopicInfo(userId) {
   return relayFriendListTopics.get(String(userId)) || null;
+}
+
+function findRelayThreadInfoByTopicName(userId, topicName) {
+  const normalizedUserId = String(userId || "");
+  const normalizedName = String(topicName || "").trim();
+  if (!normalizedName) return null;
+
+  for (const info of relayThreadTopics.values()) {
+    if (!info?.topicId) continue;
+    if (String(info.userId || "") !== normalizedUserId) continue;
+    if (String(info.topicName || "") !== normalizedName) continue;
+    return info;
+  }
+
+  return null;
+}
+
+function resolveTelegramForumTargetThreadKey(message, topicMapping) {
+  const replyInfo = topicInfoForReply(message);
+  if (replyInfo?.threadKey) {
+    const replyThreadInfo = getRelayTopicInfo(replyInfo.threadKey);
+    if (replyThreadInfo) {
+      return replyInfo.threadKey;
+    }
+  }
+
+  if (topicMapping?.lastThreadKey && getRelayTopicInfo(topicMapping.lastThreadKey)) {
+    return topicMapping.lastThreadKey;
+  }
+
+  if (topicMapping?.primaryThreadKey && getRelayTopicInfo(topicMapping.primaryThreadKey)) {
+    return topicMapping.primaryThreadKey;
+  }
+
+  if (topicMapping?.threadKey && getRelayTopicInfo(topicMapping.threadKey)) {
+    return topicMapping.threadKey;
+  }
+
+  if (Array.isArray(topicMapping?.threadKeys)) {
+    for (const threadKey of topicMapping.threadKeys) {
+      if (getRelayTopicInfo(threadKey)) return threadKey;
+    }
+  }
+
+  return null;
 }
 
 function inboxKeyForZaloMessage(userId, message) {
@@ -551,9 +587,10 @@ function inboxTopicNameForZaloMessage(userId, message) {
 
 function setRelayTopicInfo(threadKey, topicInfo) {
   relayThreadTopics.set(threadKey, topicInfo);
-  relayTopicThreads.set(String(topicInfo.topicId), {
+  ensureRelayTopicRecord(String(topicInfo.topicId), {
     kind: topicInfo.kind || "thread",
     userId: String(topicInfo.userId || ""),
+    topicName: topicInfo.topicName || null,
     threadKey,
   });
   logBackend("relay_topic_set", {
@@ -571,7 +608,23 @@ function deleteRelayTopicInfo(threadKey, reason) {
   if (!topicInfo) return;
 
   relayThreadTopics.delete(threadKey);
-  if (topicInfo.topicId) relayTopicThreads.delete(String(topicInfo.topicId));
+  if (topicInfo.topicId) {
+    const record = relayTopicThreads.get(String(topicInfo.topicId));
+    if (record) {
+      if (!Array.isArray(record.threadKeys)) record.threadKeys = [];
+      record.threadKeys = record.threadKeys.filter((key) => key !== threadKey);
+      if (record.primaryThreadKey === threadKey) {
+        record.primaryThreadKey = record.threadKeys[0] || record.lastThreadKey || null;
+      }
+      if (record.lastThreadKey === threadKey) {
+        record.lastThreadKey = record.threadKeys[record.threadKeys.length - 1] || record.primaryThreadKey || null;
+      }
+      record.threadKey = record.lastThreadKey || record.primaryThreadKey || null;
+      if (record.threadKeys.length === 0) {
+        relayTopicThreads.delete(String(topicInfo.topicId));
+      }
+    }
+  }
   logBackend("relay_topic_deleted", {
     reason,
     threadKey,
@@ -587,6 +640,7 @@ function getTopicMapping(topicId) {
   const key = String(topicId);
   const existing = relayTopicThreads.get(key);
   if (existing) {
+    existing.threadKey = existing.lastThreadKey || existing.primaryThreadKey || existing.threadKey || null;
     logBackend("topic_mapping_hit", { topicId: key, source: "direct", mapping: existing });
     return existing;
   }
@@ -604,12 +658,12 @@ function getTopicMapping(topicId) {
 
   for (const [threadKey, info] of relayThreadTopics.entries()) {
     if (String(info?.topicId) !== key) continue;
-    const mapping = {
+    const mapping = ensureRelayTopicRecord(key, {
       kind: info.kind || "thread",
       userId: String(info.userId || ""),
+      topicName: info.topicName || null,
       threadKey,
-    };
-    relayTopicThreads.set(key, mapping);
+    });
     logBackend("topic_mapping_rebuilt", { topicId: key, source: "thread", mapping });
     return mapping;
   }
@@ -1213,23 +1267,25 @@ function rebuildTopicMappings() {
 
   for (const [userId, info] of relayInboxTopics.entries()) {
     if (!info?.topicId) continue;
-    relayTopicThreads.set(String(info.topicId), { kind: "inbox", userId: String(userId) });
+    ensureRelayTopicRecord(String(info.topicId), { kind: "inbox", userId: String(userId), topicName: info.topicName || null });
   }
 
   for (const [userId, info] of relayFriendListTopics.entries()) {
     if (!info?.topicId) continue;
-    relayTopicThreads.set(String(info.topicId), {
+    ensureRelayTopicRecord(String(info.topicId), {
       kind: "friend_list",
       userId: String(userId),
+      topicName: info.topicName || null,
       threadKey: threadKeyForFriendList(userId),
     });
   }
 
   for (const [threadKey, info] of relayThreadTopics.entries()) {
     if (!info?.topicId) continue;
-    relayTopicThreads.set(String(info.topicId), {
+    ensureRelayTopicRecord(String(info.topicId), {
       kind: info.kind || "thread",
       userId: String(info.userId || ""),
+      topicName: info.topicName || null,
       threadKey,
     });
   }
@@ -1954,6 +2010,14 @@ async function ensureRelayBridge(session, userId, chatId) {
 
   session.api.listener.on("message", async (message) => {
     try {
+      if (message?.isSelf) {
+        logBackend("zalo_self_message_received", {
+          userId: String(userId),
+          threadId: message.threadId || null,
+          senderId: message.data?.uidFrom || null,
+          recipientId: message.data?.uidTo || null,
+        });
+      }
       // If this message is sent by the logged-in Zalo account, check whether
       // it likely originated from a recent Telegram->Zalo send to avoid loops.
       if (message?.isSelf) {
@@ -2006,6 +2070,9 @@ async function ensureRelayBridge(session, userId, chatId) {
             { parse_mode: "Markdown" }
           );
         }
+      }
+      if (destinationTopicInfo?.topicId) {
+        touchRelayTopicRecord(destinationTopicInfo.topicId, threadKey);
       }
       logBackend("zalo_message_relay_start", {
         userId: String(userId),
@@ -2250,10 +2317,14 @@ async function handleLogin(userId, chatId) {
       saveCredentials(userId, latestCredentials);
     }
 
-    await sendMessage(
-      chatId,
-      `Đăng nhập Zalo thành công (zca-js).\nCredentials đã được lưu để tái sử dụng.\nBindings đã khôi phục: inbox ${recovered.recoveredInbox}, thread ${recovered.recoveredThreads}.`
-    );
+    await sendMenu(chatId, {
+      intro:
+        `Đăng nhập Zalo thành công (zca-js).\n` +
+        `Credentials đã được lưu để tái sử dụng.\n` +
+        `Bindings đã khôi phục: inbox ${recovered.recoveredInbox}, thread ${recovered.recoveredThreads}.`,
+      session,
+      userId,
+    });
   } catch (error) {
     console.error("Login failed:", error);
     await sendMessage(chatId, "Đăng nhập thất bại. Vui lòng chạy /login để thử lại.");
@@ -2270,20 +2341,7 @@ async function handleStatus(userId, chatId) {
     return;
   }
 
-  const normalizedUserId = String(userId);
-  const userTopicCount = Array.from(relayThreadTopics.values()).filter(
-    (info) => String(info?.userId || "") === normalizedUserId
-  ).length;
-  const userInboxCount = Array.from(relayInboxTopics.keys()).filter(
-    (inboxKey) =>
-      inboxKey === normalizedUserId ||
-      inboxKey === `inbox:${normalizedUserId}` ||
-      inboxKey.startsWith(`${normalizedUserId}:`)
-  ).length;
-  await sendMessage(
-    chatId,
-    `Đang đăng nhập Zalo.\nThời điểm tạo phiên: ${session.createdAt}\nInbox topic đã map: ${userInboxCount}\nForum topics đã map: ${userTopicCount}`
-  );
+  await sendMessage(chatId, buildStatusSummary(session, userId));
 }
 
 async function handleLogout(userId, chatId) {
@@ -2486,6 +2544,53 @@ async function handleForumBindCommand(message, topicMapping, topicInfo) {
   });
   const replyInfo = topicInfoForReply(message);
 
+  if (topicMapping.kind !== "inbox") {
+    const normalizedTopicName = customTopicName?.slice(0, 128) || "";
+    if (!normalizedTopicName) {
+      await safeSendForumContextMessage(
+        topicInfo,
+        "Dùng /bind [newtopicname] trong topic này để đổi tên topic hiện tại."
+      );
+      return;
+    }
+
+    if (!topicInfo?.topicId) {
+      await safeSendForumContextMessage(topicInfo, "Topic hiện tại chưa có message_thread_id hợp lệ để bind lại.");
+      return;
+    }
+
+    const currentTopicInfo = getRelayTopicInfo(topicMapping.threadKey) || topicInfo;
+    if (currentTopicInfo.topicName === normalizedTopicName) {
+      await safeSendForumContextMessage(topicInfo, `Topic này đã có tên ${normalizedTopicName} rồi.`);
+      return;
+    }
+
+    await tg("editForumTopic", {
+      chat_id: FORUM_CHAT_ID,
+      message_thread_id: topicInfo.topicId,
+      name: normalizedTopicName,
+    });
+
+    const nextTopicInfo = {
+      ...currentTopicInfo,
+      topicId: topicInfo.topicId,
+      topicName: normalizedTopicName,
+      kind: currentTopicInfo.kind || "thread",
+    };
+
+    setRelayTopicInfo(topicMapping.threadKey, nextTopicInfo);
+    try {
+      await backupRelayStateToTelegram();
+    } catch (error) {
+      logBackendError("bind_thread_rename_backup_failed", error, {
+        threadKey: topicMapping.threadKey,
+      });
+    }
+
+    await safeSendForumContextMessage(topicInfo, `Đã đổi tên topic này thành ${normalizedTopicName}.`);
+    return;
+  }
+
   if (!replyInfo) {
     logBackend("bind_command_failed", {
       reason: "missing_reply_index",
@@ -2630,11 +2735,6 @@ async function handleTelegramForumMessage(message) {
   }
 
   if (text.startsWith("/bind")) {
-    if (topicMapping.kind !== "inbox") {
-      await sendForumMessage(topicId, "Chỉ bind từ Inbox topic. Reply /bind vào tin nhắn Zalo ở Inbox topic để tách topic riêng.");
-      return;
-    }
-
     await handleForumBindCommand(message, topicMapping, { topicId });
     return;
   }
@@ -2648,14 +2748,15 @@ async function handleTelegramForumMessage(message) {
     return;
   }
 
-  const topicInfo = getRelayTopicInfo(topicMapping.threadKey);
+  const targetThreadKey = resolveTelegramForumTargetThreadKey(message, topicMapping);
+  const topicInfo = targetThreadKey ? getRelayTopicInfo(targetThreadKey) : null;
   if (!topicInfo) {
     logBackend("telegram_to_zalo_missing_topic_info", {
       topicId,
       topicMapping,
       ...relayStateCounts(),
     });
-    await sendForumMessage(topicId, "Topic này thiếu metadata liên kết Zalo. Hãy bind lại từ Inbox topic.");
+    await sendForumMessage(topicId, "Topic này thiếu metadata liên kết Zalo. Hãy bind lại từ topic gốc hoặc reply vào tin nhắn đã relay.");
     return;
   }
 
@@ -2881,41 +2982,7 @@ async function handleTelegramForumMessage(message) {
 }
 
 async function handleHelp(chatId) {
-  const text =
-    "🤖 *ZaleGram — Danh sách lệnh*\n\n" +
-    "Chọn lệnh bên dưới hoặc gõ trực tiếp:\n" +
-    "/friends [keyword|page]: mở Friend List hoặc tìm bạn gần đúng theo từ khoá.\n" +
-    "/friend <keyword>: tìm bạn theo từ khoá, ví dụ /friend vi.\n" +
-    "/filter [name]: dọn mapping/topic trùng (mặc định strict).\n" +
-    "/recover_topics: tạo lại các forum topic đã map.";
-
-  const keyboard = {
-    inline_keyboard: [
-      [
-        { text: "🔐 Đăng nhập Zalo", callback_data: "cmd_login" },
-        { text: "📊 Trạng thái", callback_data: "cmd_status" },
-      ],
-      [
-        { text: "🚪 Đăng xuất", callback_data: "cmd_logout" },
-        { text: "❤️ Health check", callback_data: "cmd_health" },
-      ],
-      [
-        { text: "ℹ️ Thông tin bot", callback_data: "cmd_info" },
-        { text: "🐛 Debug state", callback_data: "cmd_debug" },
-      ],
-      [
-        { text: "👥 Friend List", callback_data: "cmd_friends" },
-        { text: "♻️ Recover topics", callback_data: "cmd_recover_topics" },
-      ],
-    ],
-  };
-
-  await tg("sendMessage", {
-    chat_id: chatId,
-    text,
-    parse_mode: "Markdown",
-    reply_markup: keyboard,
-  });
+  await sendMenu(chatId);
 }
 
 async function handleCallbackQuery(query) {
@@ -2930,6 +2997,10 @@ async function handleCallbackQuery(query) {
 
   if (data === "cmd_friends") {
     return handleFriendListCommand(userId, chatId, 0, query?.message || null);
+  }
+
+  if (data === "cmd_menu") {
+    return sendMenu(chatId, { session: sessions.get(userId) || null, userId });
   }
 
   if (data.startsWith("friend_page:") || data.startsWith("friend_refresh:")) {
@@ -2992,6 +3063,7 @@ async function handleCallbackQuery(query) {
 
   if (data === "cmd_login") return handleLogin(userId, chatId);
   if (data === "cmd_status") return handleStatus(userId, chatId);
+  if (data === "cmd_menu") return sendMenu(chatId, { session: sessions.get(userId) || null, userId });
   if (data === "cmd_logout") return handleLogout(userId, chatId);
   if (data === "cmd_health") return sendMessage(chatId, "✅ Bot is running!");
   if (data === "cmd_debug") return handleDebugState(chatId);
@@ -3005,8 +3077,7 @@ async function handleCallbackQuery(query) {
     }
   }
   if (data === "cmd_info") {
-    const uptime = process.uptime();
-    return sendMessage(chatId, `Bot version: 1.0.0\nUptime: ${Math.floor(uptime)}s`);
+    return sendMessage(chatId, buildBotInfoSummary());
   }
 }
 
@@ -3055,7 +3126,7 @@ async function handleTelegramMessage(message) {
   }
 
   // Global commands
-  if (text.startsWith("/help") || text.startsWith("/start")) return handleHelp(chatId);
+  if (text.startsWith("/help") || text.startsWith("/start") || text.startsWith("/menu")) return handleHelp(chatId);
   if (text.startsWith("/login")) return handleLogin(userId, chatId);
   if (text.startsWith("/status")) return handleStatus(userId, chatId);
   if (text.startsWith("/logout")) return handleLogout(userId, chatId);

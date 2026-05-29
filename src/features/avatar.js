@@ -11,11 +11,16 @@ import { tg } from "../services/telegram.js";
 let topicIconsCache = null;
 
 async function getTopicIcons() {
-  if (topicIconsCache) return topicIconsCache;
+  if (topicIconsCache) {
+    logBackend("topic_icons_cache_hit", { count: topicIconsCache.length });
+    return topicIconsCache;
+  }
+  logBackend("topic_icons_fetch_start");
   try {
     const stickers = await tg("getForumTopicIconStickers", {});
     const ids = (stickers || []).map(s => s.custom_emoji_id).filter(Boolean);
     topicIconsCache = ids;
+    logBackend("topic_icons_fetched", { total: stickers?.length, validIds: ids.length, ids });
     return ids;
   } catch (err) {
     logBackendError("get_topic_icons_failed", err);
@@ -41,12 +46,31 @@ export async function refreshTelegramTopicAvatar(_session, topicId, topicMapping
   if (kind === "friend_list") return { updated: false, reason: "unsupported_topic" };
 
   const currentRecord = getRelayTopicAvatarRecord(topicId);
+  logBackend("topic_icon_check", {
+    topicId: String(topicId),
+    kind,
+    force,
+    hasRecord: !!currentRecord,
+    hasIconId: !!(currentRecord?.iconId),
+    hasLegacySource: !!(currentRecord?.source),
+  });
+
+  // Skip only if record has a valid iconId (not legacy source from old avatar system)
   if (!force && currentRecord?.iconId) return { updated: false, reason: "fresh" };
 
   const icons = await getTopicIcons();
+  logBackend("topic_icon_icons_available", { topicId: String(topicId), iconsCount: icons.length });
+
   const idx = iconIndexForKind(kind);
   const iconId = icons[idx] || icons[0] || null;
   if (!iconId) return { updated: false, reason: "no_icons_available" };
+
+  logBackend("topic_icon_setting", {
+    topicId: String(topicId),
+    kind,
+    idx,
+    iconId,
+  });
 
   try {
     await tg("editForumTopic", {
@@ -62,7 +86,7 @@ export async function refreshTelegramTopicAvatar(_session, topicId, topicMapping
       label: topicInfo?.topicName || topicMapping?.topicName || null,
     });
 
-    logBackend("topic_icon_set", {
+    logBackend("topic_icon_set_done", {
       topicId: String(topicId),
       kind,
       iconId,
@@ -70,7 +94,12 @@ export async function refreshTelegramTopicAvatar(_session, topicId, topicMapping
 
     return { updated: true, iconId };
   } catch (err) {
-    logBackendError("topic_icon_set_failed", err, { topicId, kind, iconId });
+    logBackendError("topic_icon_edit_failed", err, {
+      topicId: String(topicId),
+      kind,
+      iconId,
+      description: err?.description || err?.message || String(err),
+    });
     return { updated: false, reason: "edit_failed" };
   }
 }
@@ -78,6 +107,7 @@ export async function refreshTelegramTopicAvatar(_session, topicId, topicMapping
 export async function refreshAllRelayTopicAvatars(session, options = {}) {
   const summary = { updated: 0, skipped: 0, failed: 0 };
   const relayTopicThreads = getRelayTopicThreads();
+  logBackend("topic_icon_refresh_all_start", { total: relayTopicThreads.size });
 
   for (const [topicId, topicMapping] of relayTopicThreads.entries()) {
     if (topicMapping?.kind === "friend_list") {
@@ -99,6 +129,7 @@ export async function refreshAllRelayTopicAvatars(session, options = {}) {
     }
   }
 
+  logBackend("topic_icon_refresh_all_done", summary);
   return summary;
 }
 
@@ -106,12 +137,11 @@ export function startAvatarAutoSync(session, userId) {
   if (!session || session.avatarAutoSyncTimer) return false;
 
   const runOnce = () => {
-    void refreshAllRelayTopicAvatars(session, { force: false }).catch((error) => {
+    void refreshAllRelayTopicAvatars(session, { force: true }).catch((error) => {
       logBackendError("avatar_auto_sync_failed", error, { userId: String(userId) });
     });
   };
 
-  // Run immediately on login; periodic refresh catches any missing icons
   session.avatarAutoSyncTimer = setInterval(runOnce, AVATAR_AUTO_REFRESH_INTERVAL_MS);
   runOnce();
 

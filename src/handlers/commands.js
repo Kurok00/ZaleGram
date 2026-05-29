@@ -299,16 +299,17 @@ async function unbindSingleSharedTopic({ sharedTopicId, sharedTopicName, ownerUs
     const info = relayThreadTopics.get(threadKey);
     if (!info) continue;
     try {
+      const originalName = info?.topicName || threadKey;
       const newTopic = await tg("createForumTopic", {
         chat_id: FORUM_CHAT_ID,
-        name: threadKey.slice(0, 128),
+        name: originalName.slice(0, 128),
         icon_color: 0x6FB9F0,
       });
       deleteRelayTopicInfo(threadKey, "unbind");
       setRelayTopicInfo(threadKey, {
         ...info,
         topicId: newTopic.message_thread_id,
-        topicName: threadKey.slice(0, 128),
+        topicName: originalName.slice(0, 128),
         kind: "topic",
       });
       created++;

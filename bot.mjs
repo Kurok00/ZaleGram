@@ -74,6 +74,7 @@ if (!TELEGRAM_BOT_TOKEN) {
 }
 
 const FORUM_CHAT_ID = parseChatId(process.env.TELEGRAM_FORUM_CHAT_ID);
+const TELEGRAM_STATE_BACKUP_TOPIC_ID = parseChatId(process.env.TELEGRAM_STATE_BACKUP_TOPIC_ID);
 
 if (!fs.existsSync(CREDENTIALS_DIR)) {
   fs.mkdirSync(CREDENTIALS_DIR, { recursive: true });

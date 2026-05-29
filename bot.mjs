@@ -41,6 +41,14 @@ function loadEnvFile(filePath) {
   }
 }
 
+function parseChatId(value) {
+  const trimmed = String(value || "").trim();
+  if (!trimmed) return null;
+
+  const asNumber = Number(trimmed);
+  return Number.isNaN(asNumber) ? trimmed : asNumber;
+}
+
 loadEnvFile(path.join(REPO_ROOT, ".env"));
 
 const TELEGRAM_BOT_TOKEN = (process.env.TELEGRAM_BOT_TOKEN || "").trim();

@@ -40,6 +40,7 @@ import {
   handleDebugState,
   handleUnbindCommand,
   handleRefresh,
+  handleCleanup,
 } from "./commands.js";
 import {
   handleFriendListCommand,
@@ -443,6 +444,11 @@ export async function handleTelegramForumMessage(message) {
 
   if (text.startsWith("/refresh")) {
     await handleRefresh(message?.from?.id, chatId);
+    return;
+  }
+
+  if (text.startsWith("/cleanup")) {
+    await handleCleanup(message?.from?.id, chatId);
     return;
   }
 

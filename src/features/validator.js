@@ -46,6 +46,89 @@ async function fixTopicName(topicId, expectedName) {
   }
 }
 
+async function topicExistsOnTelegram(topicId) {
+  try {
+    await tg("sendChatAction", {
+      chat_id: FORUM_CHAT_ID,
+      message_thread_id: Number(topicId),
+      action: "typing",
+    });
+    return true;
+  } catch (err) {
+    if (isTopicNotFoundError(err)) return false;
+    throw err;
+  }
+}
+
+export async function cleanupStaleTopics(userId, chatId) {
+  const report = { checked: 0, deleted: 0, stateCleaned: 0, errors: 0 };
+  const relayThreadTopics = getRelayThreadTopics();
+  const relayTopicThreads = getRelayTopicThreads();
+  const relayMessageIndex = getRelayMessageIndex();
+  const sharedBindings = getSharedTopicBindings();
+  const normalizedUserId = String(userId || "");
+
+  // Collect unique topicIds from relayThreadTopics
+  const activeTopicIds = new Set();
+  const topicIdToThreadKeys = new Map();
+  for (const [threadKey, info] of relayThreadTopics) {
+    if (normalizedUserId && String(info?.userId || "") !== normalizedUserId) continue;
+    if (!info?.topicId) continue;
+    const tid = String(info.topicId);
+    activeTopicIds.add(tid);
+    if (!topicIdToThreadKeys.has(tid)) topicIdToThreadKeys.set(tid, []);
+    topicIdToThreadKeys.get(tid).push(threadKey);
+  }
+
+  // Also check topicIds from relayTopicThreads that may be orphaned
+  const allTopicIds = new Set(activeTopicIds);
+  for (const tid of relayTopicThreads.keys()) {
+    allTopicIds.add(tid);
+  }
+
+  for (const tid of allTopicIds) {
+    report.checked++;
+    let exists = false;
+    try {
+      exists = await topicExistsOnTelegram(tid);
+    } catch (err) {
+      logBackendError("cleanup_verify_failed", err, { topicId: tid });
+      report.errors++;
+      continue;
+    }
+
+    if (!exists) {
+      // Topic was deleted on Telegram - remove all state
+      const threadKeys = topicIdToThreadKeys.get(tid) || [];
+      for (const tk of threadKeys) {
+        relayThreadTopics.delete(tk);
+      }
+      relayTopicThreads.delete(tid);
+
+      // Clean up messageIndex for these threadKeys
+      for (const [msgId, msgInfo] of relayMessageIndex) {
+        if (msgInfo?.threadKey && threadKeys.includes(msgInfo.threadKey)) {
+          relayMessageIndex.delete(msgId);
+        }
+      }
+
+      // Clean up shared bindings referencing this topic
+      for (const [key, binding] of sharedBindings) {
+        if (String(binding.topicId) === tid) {
+          sharedBindings.delete(key);
+        }
+      }
+
+      report.deleted++;
+      logBackend("cleanup_deleted_topic_state", { topicId: tid, threadKeys: threadKeys.length });
+    }
+  }
+
+  saveRelayState();
+  logBackend("cleanup_stale_done", { userId: normalizedUserId, ...report });
+  return report;
+}
+
 export async function validateAndRepairTopics(userId, chatId) {
   const report = { checked: 0, fixed: { recreated: 0, renamed: 0, orphanedThreadKeys: 0, orphanedMessageIndex: 0, unbindSingleShared: 0 }, errors: 0 };
   const relayThreadTopics = getRelayThreadTopics();
@@ -113,7 +196,10 @@ export async function validateAndRepairTopics(userId, chatId) {
   // 3) Clean orphaned threadKeys in relayTopicThreads
   for (const [topicId, record] of relayTopicThreads) {
     if (!Array.isArray(record.threadKeys)) continue;
-    const validKeys = record.threadKeys.filter((k) => relayThreadTopics.has(k));
+    const validKeys = record.threadKeys.filter((k) => {
+      const info = relayThreadTopics.get(k);
+      return info && String(info.topicId) === topicId;
+    });
     if (validKeys.length !== record.threadKeys.length) {
       report.fixed.orphanedThreadKeys += record.threadKeys.length - validKeys.length;
       record.threadKeys = validKeys;

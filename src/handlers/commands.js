@@ -487,6 +487,25 @@ export async function handleRefresh(userId, chatId) {
   await sendMessage(chatId, text);
 }
 
+// --- Cleanup ---
+export async function handleCleanup(userId, chatId) {
+  logBackend("handleCleanup", { userId, chatId });
+  const { cleanupStaleTopics } = await import("../features/validator.js");
+  const report = await cleanupStaleTopics(userId, chatId);
+  let text = `🧹 /cleanup hoàn tất.\nKiểm tra ${report.checked} topics.`;
+  if (report.deleted > 0) {
+    text += `\n🗑️ Đã xoá state của ${report.deleted} topic không còn tồn tại trên Telegram.`;
+  }
+  if (report.stateCleaned > 0) {
+    text += `\n🧹 Đã dọn ${report.stateCleaned} mục state rác.`;
+  }
+  if (report.deleted === 0 && report.stateCleaned === 0) {
+    text += "\n✅ Không có topic rác nào cần dọn.";
+  }
+  if (report.errors > 0) text += `\n⚠️ ${report.errors} lỗi xảy ra trong quá trình xử lý.`;
+  await sendMessage(chatId, text);
+}
+
 // --- Debug State ---
 export function handleDebugState(chatId) {
   logBackend("handleDebugState", { chatId });

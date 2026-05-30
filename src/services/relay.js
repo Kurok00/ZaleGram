@@ -363,6 +363,7 @@ export async function recoverMappedForumTopics() {
 // --- Group Topic Name Sync ---
 export async function syncGroupTopicName(session, userId, message, topicInfo) {
   if (!topicInfo?.topicId) return topicInfo;
+  if (topicInfo?.kind === "group_shared") return topicInfo;
 
   const { resolveGroupName } = await import("./zalo.js");
   const groupName = await resolveGroupName(session, userId, message);

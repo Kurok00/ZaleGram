@@ -284,12 +284,15 @@ export async function handleForumBindCommand(message, topicMapping, topicInfo) {
   }
 
   if (!replyInfo) {
-    logBackend("bind_command_failed", {
+    logBackend("bind_command_fallback_interactive", {
       reason: "missing_reply_index",
       messageId: message?.message_id || null,
       replyMessageId: message?.reply_to_message?.message_id || null,
     });
-    await safeSendForumContextMessage(topicInfo, "Hãy reply /bind vào đúng tin nhắn Zalo đã được chuyển vào Inbox topic.");
+    const userId = message?.from?.id;
+    const { handleInteractiveBindStart } = await import("./commands.js");
+    await handleInteractiveBindStart(userId, userId); // Send interactive UI to PM
+    await sendForumMessage(topicId, `✅ Đã gửi hướng dẫn bind vào [PM](tg://user?id=${userId}).`);
     return;
   }
 

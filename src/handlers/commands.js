@@ -622,8 +622,9 @@ export async function handleBindNameConfirm(userId, chatId, name) {
   }
 
   try {
-    const { setRelayTopicInfo, setSharedTopicBinding, saveRelayState } = await import("../models/state.js");
+    const { setRelayTopicInfo, deleteRelayTopicInfo, setSharedTopicBinding, saveRelayState, getRelayTopicThreads } = await import("../models/state.js");
     const relayThreadTopics = getRelayThreadTopics();
+    const relayTopicThreads = getRelayTopicThreads();
 
     const existingBinding = findSharedTopicBinding(userId, normalizedName);
     const finalTopicId = existingBinding?.topicId || (await tg("createForumTopic", {
@@ -632,16 +633,33 @@ export async function handleBindNameConfirm(userId, chatId, name) {
       icon_color: 0x6FB9F0,
     })).message_thread_id;
 
+    // Collect old topicIds before cleanup
+    const orphanTopicIds = new Set();
     let boundCount = 0;
     for (const threadKey of selectedThreadKeys) {
       const info = relayThreadTopics.get(threadKey);
       if (!info) continue;
+      if (info.topicId && String(info.topicId) !== String(finalTopicId)) {
+        orphanTopicIds.add(String(info.topicId));
+      }
+      deleteRelayTopicInfo(threadKey, "bind_group_shared");
       setRelayTopicInfo(threadKey, { ...info, topicId: finalTopicId, topicName: normalizedName, kind: "group_shared" });
       setSharedTopicBinding(userId, normalizedName, { topicId: finalTopicId, topicName: normalizedName, threadKey });
       boundCount++;
     }
 
     saveRelayState();
+
+    // Delete orphaned individual topics (only if no other thread references them)
+    for (const oldTopicId of orphanTopicIds) {
+      if (relayTopicThreads.has(oldTopicId)) continue; // still in use by other threads
+      try {
+        await tg("deleteForumTopic", { chat_id: FORUM_CHAT_ID, message_thread_id: Number(oldTopicId) });
+        logBackend("interactive_bind_deleted_old_topic", { oldTopicId, finalTopicId });
+      } catch (err) {
+        logBackendError("interactive_bind_delete_old_topic_failed", err, { oldTopicId });
+      }
+    }
 
     if (messageId) {
       await editMessageText(chatId, messageId, `✅ Đã gộp ${boundCount} group vào topic chung *${normalizedName}*.`, { parse_mode: "Markdown" }).catch(() => {});

@@ -198,12 +198,8 @@ export async function handleTelegramMessage(message) {
         messageId: message?.message_id || null,
         replyMessageId: message?.reply_to_message?.message_id || null,
       });
-      const { handleForumBindCommand } = await import("./forum.js");
-      return handleForumBindCommand(
-        message,
-        { kind: "inbox", userId: String(userId) },
-        { topicId: null, chatId }
-      );
+      const { handleInteractiveBindStart } = await import("./commands.js");
+      return handleInteractiveBindStart(userId, chatId);
     }
     if (text.startsWith("/friends")) {
       const { parseFriendsCommand } = await import("./commands.js");

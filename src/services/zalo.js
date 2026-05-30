@@ -26,7 +26,7 @@ export async function makeZalo() {
     ZaloClass = mod.Zalo;
     logBackend("makeZalo_real");
   }
-  return new ZaloClass({ imageMetadataGetter });
+  return new ZaloClass({ imageMetadataGetter, selfListen: true });
 }
 
 export async function sendToZalo(session, payload, threadId, threadType) {

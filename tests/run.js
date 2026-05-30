@@ -148,6 +148,41 @@ describe("ZaleGram", () => {
     await teardown(userId, chatId);
   });
 
+  it("isSelf message relay (same topic as non-self)", async () => {
+    const userId = 234567890;
+    const chatId = 987654321;
+
+    const session = await login(userId, chatId);
+    const mockApi = session.api;
+
+    // Incoming message from Alice (non-self) → creates topic for "alice_id"
+    mockApi.injectMessage({
+      type: 0, threadId: "alice_id",
+      uidFrom: "alice_id", dName: "Alice",
+      uidTo: "my_id",
+      content: "Hello from Alice!",
+    });
+    await new Promise(r => setTimeout(r, 300));
+
+    // Self message (user sends to Alice on phone) → should go to same topic
+    mockApi.injectMessage({
+      type: 0, threadId: "alice_id",
+      uidFrom: "my_id",
+      uidTo: "alice_id", toName: "Alice",
+      isSelf: true,
+      content: "Reply from phone!",
+    });
+    await new Promise(r => setTimeout(r, 300));
+
+    const tgState = fakeTg.getState();
+    // Both messages should land in the same topic
+    const topicIds = new Set(tgState.messages.map(m => m.topicId));
+    assert.equal(topicIds.size, 1, "Self and non-self messages go to the same topic");
+    assert.ok(tgState.messages.length >= 2, "Both messages are relayed");
+
+    await teardown(userId, chatId);
+  });
+
   it("state persistence (credentials)", async () => {
     const userId = 345678901;
     const creds = { cookie: [{ key: "test", value: "cookie" }], imei: "ti", userAgent: "tu" };

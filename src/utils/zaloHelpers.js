@@ -8,19 +8,20 @@ export function resolvedThreadIdForZaloMessage(message) {
     const uidTo = String(message?.data?.uidTo || "");
     const rawThreadId = String(message?.threadId || "");
 
-    if (uidTo && (message?.isSelf || rawThreadId === uidFrom)) {
-      if (message?.isSelf) {
-        logBackend("zalo_self_thread_resolution", {
-          threadId: rawThreadId || null,
-          uidFrom: uidFrom || null,
-          uidTo: uidTo || null,
-          resolvedThreadId: uidTo,
-        });
-      }
-      return uidTo;
+    // Use conversation partner's ID for consistent threadKey regardless of isSelf.
+    // Self (Me → Alice): partner = uidTo (Alice)
+    // Non-self (Alice → Me): partner = uidFrom (Alice)
+    if (message?.isSelf) {
+      const resolvedId = uidTo || rawThreadId || uidFrom || "";
+      logBackend("zalo_self_thread_resolution", {
+        threadId: rawThreadId || null,
+        uidFrom: uidFrom || null,
+        uidTo: uidTo || null,
+        resolvedThreadId: resolvedId,
+      });
+      return resolvedId;
     }
-
-    return rawThreadId || uidTo || uidFrom || "";
+    return uidFrom || rawThreadId || uidTo || "";
   }
 
   return String(message?.threadId || "");

@@ -22,8 +22,9 @@ import {
   recoverRelayBindingsForUser,
   getSharedTopicBindings,
   setSharedTopicBinding,
+  findSharedTopicBinding,
 } from "../models/state.js";
-import { sendMessage, sendForumMessage, tg, sendPhoto } from "../services/telegram.js";
+import { sendMessage, sendForumMessage, tg, sendPhoto, editMessageText } from "../services/telegram.js";
 import { makeZalo, sendToZalo } from "../services/zalo.js";
 import {
   ensureRelayBridge,
@@ -504,6 +505,152 @@ export async function handleCleanup(userId, chatId) {
   }
   if (report.errors > 0) text += `\n⚠️ ${report.errors} lỗi xảy ra trong quá trình xử lý.`;
   await sendMessage(chatId, text);
+}
+
+// --- Interactive Bind ---
+const pendingBindNameInputs = new Map();
+const pendingBindSelections = new Map();
+
+export function getPendingBindNameInput(userId) { return pendingBindNameInputs.get(userId) || null; }
+function setPendingBindNameInput(userId, chatId, selectedThreadKeys, messageId) {
+  pendingBindNameInputs.set(userId, { chatId, selectedThreadKeys, messageId });
+}
+export function clearPendingBindNameInput(userId) { pendingBindNameInputs.delete(userId); pendingBindSelections.delete(userId); }
+
+function getUserGroupTopics(userId) {
+  const relayThreadTopics = getRelayThreadTopics();
+  const result = [];
+  for (const [threadKey, info] of relayThreadTopics) {
+    if (String(info?.userId || "") !== String(userId)) continue;
+    if (info?.kind === "group_shared" || info?.kind === "friend_list") continue;
+    result.push({ threadKey, name: info?.topicName || threadKey, topicId: info?.topicId });
+  }
+  return result;
+}
+
+function buildBindSelectionKeyboard(userId, groupTopics, selected) {
+  const keyboard = [];
+  for (const gt of groupTopics) {
+    const checked = selected.has(gt.threadKey) ? "✅" : "⬜";
+    keyboard.push([{ text: `${checked} ${gt.name}`, callback_data: `bind_toggle:${String(userId)}:${gt.threadKey}` }]);
+  }
+  keyboard.push([
+    { text: "✅ Done", callback_data: `bind_done:${String(userId)}` },
+    { text: "❌ Cancel", callback_data: `bind_cancel:${String(userId)}` },
+  ]);
+  return keyboard;
+}
+
+export async function handleInteractiveBindStart(userId, chatId) {
+  logBackend("handleInteractiveBindStart", { userId, chatId });
+  const sessions = getSessions();
+  const session = sessions.get(userId);
+  if (!session) {
+    await sendMessage(chatId, "⚠️ Bạn chưa đăng nhập Zalo. Dùng /login để đăng nhập trước.");
+    return;
+  }
+
+  const groupTopics = getUserGroupTopics(userId);
+  if (groupTopics.length === 0) {
+    await sendMessage(chatId, "Không có group Zalo nào để bind. Hãy đợi tin nhắn từ Zalo để topic tự động tạo trước.");
+    return;
+  }
+
+  const selected = new Set();
+  pendingBindSelections.set(userId, selected);
+  const text = "📌 *Chọn các group Zalo để gộp vào topic chung:*\nNhấn vào tên group để chọn/bỏ chọn, sau đó nhấn ✅ Done.";
+  const keyboard = buildBindSelectionKeyboard(userId, groupTopics, selected);
+  await sendMessage(chatId, text, { parse_mode: "Markdown", reply_markup: { inline_keyboard: keyboard } });
+}
+
+export async function handleBindSelectionToggle(userId, chatId, messageId, threadKey) {
+  const sessions = getSessions();
+  if (!sessions.get(userId)) return;
+
+  let selected = pendingBindSelections.get(userId);
+  if (!selected) {
+    selected = new Set();
+    pendingBindSelections.set(userId, selected);
+  }
+  if (selected.has(threadKey)) selected.delete(threadKey);
+  else selected.add(threadKey);
+
+  const groupTopics = getUserGroupTopics(userId);
+  const text = "📌 *Chọn các group Zalo để gộp vào topic chung:*\nNhấn vào tên group để chọn/bỏ chọn, sau đó nhấn ✅ Done.";
+  const keyboard = buildBindSelectionKeyboard(userId, groupTopics, selected);
+  await editMessageText(chatId, messageId, text, { parse_mode: "Markdown", reply_markup: { inline_keyboard: keyboard } });
+}
+
+export async function handleBindSelectionDone(userId, chatId, messageId) {
+  logBackend("handleBindSelectionDone", { userId, chatId, messageId });
+  const sessions = getSessions();
+  if (!sessions.get(userId)) return;
+
+  const selected = pendingBindSelections.get(userId) || new Set();
+  const selectedKeys = [...selected];
+
+  if (selectedKeys.length === 0) {
+    await editMessageText(chatId, messageId, "⚠️ Chưa chọn group nào. Nhấn ❌ Cancel để thoát.", { reply_markup: { inline_keyboard: [[{ text: "❌ Cancel", callback_data: `bind_cancel:${String(userId)}` }]] } });
+    return;
+  }
+
+  const text = "✏️ *Đặt tên cho topic chung:*\nGõ tên bạn muốn đặt (vd: `Gia đình`, `Bạn bè`, `Công việc`...)\nHoặc nhấn ❌ Cancel để huỷ.";
+  await editMessageText(chatId, messageId, text, { parse_mode: "Markdown", reply_markup: { inline_keyboard: [[{ text: "❌ Cancel", callback_data: `bind_cancel:${String(userId)}` }]] } });
+  setPendingBindNameInput(userId, chatId, selectedKeys, messageId);
+}
+
+export async function handleBindNameConfirm(userId, chatId, name) {
+  logBackend("handleBindNameConfirm", { userId, chatId, name });
+  const pending = getPendingBindNameInput(userId);
+  if (!pending) return;
+
+  const { chatId: pendChatId, selectedThreadKeys, messageId } = pending;
+  clearPendingBindNameInput(userId);
+  if (String(chatId) !== String(pendChatId)) return;
+
+  const normalizedName = name.trim().slice(0, 128);
+  if (!normalizedName) {
+    await sendMessage(chatId, "Tên không hợp lệ. Thao tác đã bị huỷ.");
+    return;
+  }
+
+  const sessions = getSessions();
+  const session = sessions.get(userId);
+  if (!session) {
+    await sendMessage(chatId, "⚠️ Phiên Zalo đã mất. Dùng /login để đăng nhập lại.");
+    return;
+  }
+
+  try {
+    const { setRelayTopicInfo, setSharedTopicBinding, saveRelayState } = await import("../models/state.js");
+    const relayThreadTopics = getRelayThreadTopics();
+
+    const existingBinding = findSharedTopicBinding(userId, normalizedName);
+    const finalTopicId = existingBinding?.topicId || (await tg("createForumTopic", {
+      chat_id: FORUM_CHAT_ID,
+      name: normalizedName,
+      icon_color: 0x6FB9F0,
+    })).message_thread_id;
+
+    let boundCount = 0;
+    for (const threadKey of selectedThreadKeys) {
+      const info = relayThreadTopics.get(threadKey);
+      if (!info) continue;
+      setRelayTopicInfo(threadKey, { ...info, topicId: finalTopicId, topicName: normalizedName, kind: "group_shared" });
+      setSharedTopicBinding(userId, normalizedName, { topicId: finalTopicId, topicName: normalizedName, threadKey });
+      boundCount++;
+    }
+
+    saveRelayState();
+
+    if (messageId) {
+      await editMessageText(chatId, messageId, `✅ Đã gộp ${boundCount} group vào topic chung *${normalizedName}*.`, { parse_mode: "Markdown" }).catch(() => {});
+    }
+    await sendMessage(chatId, `✅ Đã bind ${boundCount} group vào topic chung *${normalizedName}*.\nTừ giờ tin nhắn từ các group này sẽ vào cùng topic đó.`, { parse_mode: "Markdown" });
+  } catch (error) {
+    logBackendError("interactive_bind_execute_failed", error, { userId, name, selectedCount: selectedThreadKeys.length });
+    await sendMessage(chatId, `❌ Lỗi khi bind: ${error?.message || error}`);
+  }
 }
 
 // --- Debug State ---

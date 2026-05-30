@@ -218,7 +218,7 @@ export async function handleTelegramMessage(message) {
 
   // Global commands
   const { parseFriendsCommand, parseFriendSearchCommand, parseFilterCommand } = await import("./commands.js");
-  const { handleLogin, handleStatus, handleLogout, handleDebugState, handleUnbindCommand, handleRefresh } = await import("./commands.js");
+  const { handleLogin, handleStatus, handleLogout, handleDebugState, handleUnbindCommand, handleRefresh, handleInteractiveBindStart, handleBindNameConfirm, getPendingBindNameInput } = await import("./commands.js");
   const { handleFriendSearchCommand, handleFriendListCommand } = await import("../features/friends.js");
   const { cleanupDuplicateRelayTopics, recoverMappedForumTopics } = await import("../services/relay.js");
 
@@ -226,6 +226,12 @@ export async function handleTelegramMessage(message) {
   if (text.startsWith("/login")) return handleLogin(userId, chatId);
   if (text.startsWith("/status")) return handleStatus(userId, chatId);
   if (text.startsWith("/logout")) return handleLogout(userId, chatId);
+
+  // Interactive bind (global, PM with bot)
+  if (text.startsWith("/bind") && chatId !== FORUM_CHAT_ID) {
+    return handleInteractiveBindStart(userId, chatId);
+  }
+
   if (text.startsWith("/friends")) {
     const friendsCommand = parseFriendsCommand(text);
     if (friendsCommand?.keyword) {
@@ -263,7 +269,12 @@ export async function handleTelegramMessage(message) {
     return sendMessage(chatId, `Bot version: 1.0.0\nUptime: ${Math.floor(uptime)}s`);
   }
 
+  // Pending bind name input
   if (text) {
+    const pending = getPendingBindNameInput(userId);
+    if (pending) {
+      return handleBindNameConfirm(userId, chatId, text);
+    }
     const sessions = getSessions();
     const session = sessions.get(userId);
     if (session && FORUM_CHAT_ID) {

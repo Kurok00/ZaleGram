@@ -847,3 +847,10 @@ export async function autoRestoreSessions() {
 
   logBackend("auto_restore_sessions_done", { restored: sessions.size });
 }
+
+export function clearRelayStateBackupTimer() {
+  if (relayStateBackupTimer) {
+    clearTimeout(relayStateBackupTimer);
+    relayStateBackupTimer = null;
+  }
+}

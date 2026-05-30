@@ -72,7 +72,14 @@ export class MockAPI {
 
   async sendMessage(payload, threadId, threadType) {
     const result = { message: { msgId: ++nextMsgId }, attachment: [] };
-    this._sentMessages.push({ payload, threadId, threadType, result });
+    const stickerId = payload?.stickerId || null;
+    this._sentMessages.push({ payload, threadId, threadType, stickerId, result });
+    return result;
+  }
+
+  async sendSticker(stickerId, threadId, threadType) {
+    const result = { message: { msgId: ++nextMsgId }, attachment: [] };
+    this._sentMessages.push({ stickerId, threadId, threadType, result });
     return result;
   }
 

@@ -71,6 +71,12 @@ export class FakeTelegramServer {
     const url = new URL(req.url, `http://localhost`);
     const pathParts = url.pathname.split("/").filter(Boolean);
 
+    // Route: /file/bot<token>/<file_path> -> serve stored file
+    if (pathParts[0] === "file" && pathParts.length >= 3 && pathParts[1].startsWith("bot")) {
+      const filePath = pathParts.slice(2).join("/");
+      return this._serveFile(filePath, res);
+    }
+
     // Expect: /bot<token>/<method>
     if (pathParts.length < 2 || !pathParts[0].startsWith("bot")) {
       return this._json(res, 404, { ok: false, description: "not_found" });
@@ -258,7 +264,7 @@ export class FakeTelegramServer {
     }
     this._json(res, 200, {
       ok: true,
-      result: { file_id: fileId, file_path: `mock/${fileId}.json` },
+      result: { file_id: fileId, file_path: fileId },
     });
   }
 
@@ -297,6 +303,15 @@ export class FakeTelegramServer {
 
   _handleDeleteMessage(body, res) {
     this._json(res, 200, { ok: true, result: true });
+  }
+
+  _serveFile(filePath, res) {
+    const buf = this._state.files.get(filePath);
+    if (!buf) {
+      return this._json(res, 404, { ok: false, description: "file_not_found" });
+    }
+    res.writeHead(200, { "content-type": "application/octet-stream" });
+    res.end(buf);
   }
 
   // --- Helpers ---

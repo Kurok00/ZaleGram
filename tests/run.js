@@ -57,9 +57,11 @@ describe("ZaleGram", () => {
     process.env.MOCK_ZALO = "true";
     process.env.LOGIN_DEDUP_WINDOW_MS = "0";
 
-    const { handleLogin, handleLogout, handleRefresh, handleUnbindCommand } = await import("../src/handlers/commands.js");
+    const { handleLogin, handleLogout, handleRefresh, handleUnbindCommand, handleCleanup } = await import("../src/handlers/commands.js");
     const { handleTelegramMessage } = await import("../src/handlers/messages.js");
+    const { handleTelegramForumMessage } = await import("../src/handlers/forum.js");
     const { validateAndRepairTopics } = await import("../src/features/validator.js");
+    const { handleFriendListCommand, handleFriendSearchCommand } = await import("../src/features/friends.js");
     const {
       getSessions, getLoginInProgress,
       getRelayInboxTopics, getRelayFriendListTopics, getRelayThreadTopics,
@@ -70,9 +72,10 @@ describe("ZaleGram", () => {
     } = await import("../src/models/state.js");
 
     bot = {
-      handleLogin, handleLogout, handleRefresh, handleUnbindCommand,
-      handleTelegramMessage,
+      handleLogin, handleLogout, handleRefresh, handleUnbindCommand, handleCleanup,
+      handleTelegramMessage, handleTelegramForumMessage,
       validateAndRepairTopics,
+      handleFriendListCommand, handleFriendSearchCommand,
       getSessions, getLoginInProgress,
       getRelayInboxTopics, getRelayFriendListTopics, getRelayThreadTopics,
       getRelayTopicThreads, getRelayTopicAvatarRecords, getRelayMessageIndex,
@@ -91,6 +94,9 @@ describe("ZaleGram", () => {
       if (s?.keepAliveTimer) clearInterval(s.keepAliveTimer);
       if (s?.avatarAutoSyncTimer) clearInterval(s.avatarAutoSyncTimer);
     }
+    // Clear module-level backup timer to allow clean exit
+    const { clearRelayStateBackupTimer } = await import("../src/models/state.js");
+    if (clearRelayStateBackupTimer) clearRelayStateBackupTimer();
     cleanup(bot);
     await fakeTg.stop();
   });
@@ -235,6 +241,200 @@ describe("ZaleGram", () => {
       const sent = session.api.getSentMessages();
       assert.ok(Array.isArray(sent), "Can get sent messages");
     }
+
+    await teardown(userId, chatId);
+  });
+
+  it("Zalo sticker relay to Telegram", async () => {
+    const userId = 789012345;
+    const chatId = 987654321;
+
+    const session = await login(userId, chatId);
+    const mockApi = session.api;
+
+    mockApi.injectMessage({
+      type: 1, threadId: "st1",
+      uidFrom: "ust", dName: "Sticker",
+      content: "[Sticker]",
+      groupName: "Sticker Group",
+      attachments: [{
+        type: "sticker",
+        data: { stickerId: "12345", src: "http://example.com/sticker.webp" },
+      }],
+    });
+    await new Promise(r => setTimeout(r, 300));
+
+    const tgState = fakeTg.getState();
+    // sendStickerToForum -> sendPhoto -> recorded as message with hasPhoto
+    const photoMsgs = tgState.messages.filter(m => m.hasPhoto);
+    assert.ok(photoMsgs.length > 0, "Sticker should be sent as photo to Telegram");
+
+    await teardown(userId, chatId);
+  });
+
+  it("Telegram dice relay to Zalo", async () => {
+    const userId = 890123456;
+    const chatId = -1001234567890;
+
+    const session = await login(userId, chatId);
+    const mockApi = session.api;
+
+    // Create a group relay topic first
+    mockApi.injectMessage({
+      type: 1, threadId: "dice1",
+      uidFrom: "ud", dName: "Dice",
+      content: "dice setup",
+      groupName: "Dice Group",
+    });
+    await new Promise(r => setTimeout(r, 300));
+
+    const tgState = fakeTg.getState();
+    const relayTopic = Object.entries(tgState.topics).find(([id, t]) => t.name.includes("Dice Group"));
+
+    assert.ok(relayTopic, "Dice relay topic should exist");
+
+    // Send dice message
+    const diceMsg = {
+      message_id: 1001,
+      from: { id: userId, is_bot: false, first_name: "Test" },
+      chat: { id: chatId, type: "supergroup" },
+      message_thread_id: Number(relayTopic[0]),
+      dice: { emoji: "🎲", value: 5 },
+      date: Math.floor(Date.now() / 1000),
+    };
+    await bot.handleTelegramMessage(diceMsg);
+    await new Promise(r => setTimeout(r, 300));
+
+    const sent = session.api.getSentMessages();
+    const diceSent = sent.find(s => s.payload?.msg === "🎲");
+    assert.ok(diceSent, "Dice emoji should be sent to Zalo");
+
+    await teardown(userId, chatId);
+  });
+
+  it("/bind group to shared topic", async () => {
+    const userId = 901234567;
+    const chatId = -1001234567890;
+
+    const session = await login(userId, chatId);
+    const mockApi = session.api;
+
+    // Create a group relay topic
+    mockApi.injectMessage({
+      type: 1, threadId: "bind1",
+      uidFrom: "ub", dName: "Bind",
+      content: "bind setup",
+      groupName: "Bind Group",
+    });
+    await new Promise(r => setTimeout(r, 300));
+
+    const tgState = fakeTg.getState();
+    const relayTopic = Object.entries(tgState.topics).find(([id, t]) => t.name.includes("Bind Group"));
+    assert.ok(relayTopic, "Bind relay topic should exist");
+
+    // Send /bind command in the topic
+    const bindMsg = {
+      message_id: 2001,
+      from: { id: userId, is_bot: false, first_name: "Test" },
+      chat: { id: chatId, type: "supergroup" },
+      message_thread_id: Number(relayTopic[0]),
+      text: "/bind SharedGroup",
+      date: Math.floor(Date.now() / 1000),
+    };
+    await bot.handleTelegramMessage(bindMsg);
+    await new Promise(r => setTimeout(r, 300));
+
+    const binding = bot.findSharedTopicBinding(userId, "SharedGroup");
+    assert.ok(binding, "Shared topic binding should be created");
+    assert.equal(binding.topicName, "SharedGroup");
+
+    const tgState2 = fakeTg.getState();
+    const sharedTopic = Object.entries(tgState2.topics).find(([id, t]) => t.name === "SharedGroup");
+    assert.ok(sharedTopic, "Shared forum topic should exist on Telegram");
+
+    await teardown(userId, chatId);
+  });
+
+  it("/cleanup runs without error", async () => {
+    const userId = 123098456;
+    const chatId = 987654321;
+
+    const session = await login(userId, chatId);
+    const mockApi = session.api;
+
+    // Create some relay topics
+    mockApi.injectMessage({
+      type: 1, threadId: "cl1",
+      uidFrom: "ucl", dName: "Clean",
+      content: "cleanup test",
+      groupName: "Cleanup Group",
+    });
+    await new Promise(r => setTimeout(r, 300));
+
+    // Direct cleanup call (no stale topics expected)
+    await bot.handleCleanup(userId, chatId);
+    const tgState = fakeTg.getState();
+    assert.ok(tgState.messages.length > 0, "Messages should exist after cleanup");
+
+    await teardown(userId, chatId);
+  });
+
+  it("/friends command with mock friends", async () => {
+    const userId = 234567111;
+    const chatId = 123456; // non-forum chat ID
+
+    const session = await login(userId, chatId);
+    // Populate mock friends
+    session.api._friends = [
+      { userId: "f1", displayName: "Alice" },
+      { userId: "f2", displayName: "Bob" },
+      { userId: "f3", displayName: "Charlie" },
+    ];
+
+    const friendsMsg = {
+      message_id: 3001,
+      from: { id: userId, is_bot: false, first_name: "Test" },
+      chat: { id: chatId, type: "private" },
+      text: "/friends",
+      date: Math.floor(Date.now() / 1000),
+    };
+    await bot.handleTelegramMessage(friendsMsg);
+    await new Promise(r => setTimeout(r, 300));
+
+    const tgState = fakeTg.getState();
+    const hasFriendListTopic = Object.values(tgState.topics).some(t => t.name === "Friend List");
+    assert.ok(hasFriendListTopic, "Friend List topic should be created");
+
+    await teardown(userId, chatId);
+  });
+
+  it("duplicate group messages create only one topic", async () => {
+    const userId = 345678222;
+    const chatId = -1001234567890;
+
+    const session = await login(userId, chatId);
+    const mockApi = session.api;
+
+    // Inject two messages for the same group (same threadId)
+    mockApi.injectMessage({
+      type: 1, threadId: "dup1",
+      uidFrom: "ud1", dName: "First",
+      content: "first message",
+      groupName: "Dupe Group",
+    });
+    await new Promise(r => setTimeout(r, 100));
+
+    mockApi.injectMessage({
+      type: 1, threadId: "dup1",
+      uidFrom: "ud2", dName: "Second",
+      content: "second message",
+      groupName: "Dupe Group",
+    });
+    await new Promise(r => setTimeout(r, 300));
+
+    const tgState = fakeTg.getState();
+    const groupTopics = Object.values(tgState.topics).filter(t => t.name.includes("Dupe Group"));
+    assert.equal(groupTopics.length, 1, "Should have exactly 1 topic for the group");
 
     await teardown(userId, chatId);
   });

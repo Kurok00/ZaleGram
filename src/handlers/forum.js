@@ -159,6 +159,40 @@ export async function handleCallbackQuery(query) {
   if (data === "cmd_info") {
     return sendMessage(chatId, buildBotInfoSummary());
   }
+
+  // Interactive bind callbacks
+  if (data.startsWith("bind_toggle:")) {
+    const parts = data.split(":");
+    const ownerId = parts[1] || "";
+    if (String(userId) !== ownerId) {
+      return sendMessage(chatId, "Nút này không thuộc về tài khoản của bạn.");
+    }
+    const threadKey = parts.slice(2).join(":");
+    const { handleBindSelectionToggle } = await import("./commands.js");
+    return handleBindSelectionToggle(userId, chatId, query.message.message_id, threadKey);
+  }
+
+  if (data.startsWith("bind_done:")) {
+    const parts = data.split(":");
+    const ownerId = parts[1] || "";
+    if (String(userId) !== ownerId) {
+      return sendMessage(chatId, "Nút này không thuộc về tài khoản của bạn.");
+    }
+    const { handleBindSelectionDone } = await import("./commands.js");
+    return handleBindSelectionDone(userId, chatId, query.message.message_id);
+  }
+
+  if (data.startsWith("bind_cancel:")) {
+    const parts = data.split(":");
+    const ownerId = parts[1] || "";
+    if (String(userId) !== ownerId) {
+      return sendMessage(chatId, "Nút này không thuộc về tài khoản của bạn.");
+    }
+    const { clearPendingBindNameInput } = await import("./commands.js");
+    clearPendingBindNameInput(userId);
+    await editMessageText(chatId, query.message.message_id, "❌ Đã huỷ thao tác bind.", {}).catch(() => {});
+    return;
+  }
 }
 
 // --- Forum Bind Command ---
@@ -353,7 +387,7 @@ export async function handleTelegramForumMessage(message) {
     replyMessageId: message?.reply_to_message?.message_id || null,
     textPrefix: text.slice(0, 32),
     hasText: !!text,
-    hasMedia: !!(message.photo || message.video || message.document),
+    hasMedia: !!(message.photo || message.video || message.document || message.sticker || message.dice),
   });
 
   let topicMapping = getTopicMapping(topicId);
@@ -376,7 +410,7 @@ export async function handleTelegramForumMessage(message) {
     return;
   }
 
-  const hasMedia = !!(message.photo || message.video || message.document);
+  const hasMedia = !!(message.photo || message.video || message.document || message.sticker || message.dice);
   const friendsCommand = parseFriendsCommand(text);
   const friendSearchKeyword = parseFriendSearchCommand(text);
   const filterCommand = parseFilterCommand(text);
@@ -498,7 +532,7 @@ export async function handleTelegramForumMessage(message) {
     zaloThreadId,
     zaloThreadType,
     replyMessageId: message?.reply_to_message?.message_id || null,
-    hasMedia: !!(message.photo || message.video || message.document),
+    hasMedia: !!(message.photo || message.video || message.document || message.sticker || message.dice),
     textLength: text.length,
   });
 
@@ -522,7 +556,8 @@ export async function handleTelegramForumMessage(message) {
     }
     const fileInfo = await tg("getFile", { file_id: fileId });
     if (!fileInfo?.file_path) return null;
-    return `https://api.telegram.org/file/bot${TELEGRAM_BOT_TOKEN}/${fileInfo.file_path}`;
+    const apiBase = process.env.TELEGRAM_API_BASE_URL || "https://api.telegram.org";
+    return `${apiBase}/file/bot${TELEGRAM_BOT_TOKEN}/${fileInfo.file_path}`;
   }
 
   async function downloadTelegramFile(fileObj, originalNameFallback) {
@@ -646,6 +681,57 @@ export async function handleTelegramForumMessage(message) {
       if (tmpPath && fs.existsSync(tmpPath)) {
         try { fs.unlinkSync(tmpPath); } catch (e) { console.error("Không thể xoá file tạm:", e); }
       }
+    }
+    return;
+  }
+
+  // Sticker relay (Telegram → Zalo: download WebP, convert to PNG, send as photo)
+  if (message.sticker) {
+    try {
+      const stickerUrl = await getTelegramFileUrl(message.sticker);
+      if (!stickerUrl) {
+        await sendForumMessage(topicId, "Không thể lấy sticker từ Telegram.");
+        return;
+      }
+      const res = await fetch(stickerUrl);
+      if (!res.ok) {
+        await sendForumMessage(topicId, "Không thể tải sticker từ Telegram.");
+        return;
+      }
+      const webpBuf = Buffer.from(await res.arrayBuffer());
+      const tempDir = path.join(REPO_ROOT, "temp_downloads");
+      if (!fs.existsSync(tempDir)) fs.mkdirSync(tempDir, { recursive: true });
+      const pngPath = path.join(tempDir, `sticker_${Date.now()}.png`);
+      try {
+        const sharp = (await import("sharp")).default;
+        await sharp(webpBuf).png().toFile(pngPath);
+        const emoji = message.sticker.emoji || "";
+        const msgPayload = { msg: emoji ? `[Sticker: ${emoji}]` : "[Sticker]", attachments: [pngPath] };
+        await sendToZalo(session, msgPayload, zaloThreadId, zaloThreadType);
+        logBackend("telegram_sticker_sent_to_zalo", {
+          topicId, messageId: message?.message_id || null, emoji, zaloThreadId, zaloThreadType,
+        });
+      } finally {
+        if (fs.existsSync(pngPath)) { try { fs.unlinkSync(pngPath); } catch {} }
+      }
+    } catch (err) {
+      logBackendError("telegram_sticker_send_failed", err, { topicId, zaloThreadId, zaloThreadType });
+      await sendForumMessage(topicId, "❌ Không thể gửi sticker đến Zalo.");
+    }
+    return;
+  }
+
+  // Dice relay (Telegram → Zalo: just send the emoji as text)
+  if (message.dice) {
+    try {
+      const emoji = message.dice.emoji || "🎲";
+      const msgPayload = { msg: emoji };
+      await sendToZalo(session, msgPayload, zaloThreadId, zaloThreadType);
+      logBackend("telegram_dice_sent_to_zalo", {
+        topicId, messageId: message?.message_id || null, emoji, zaloThreadId, zaloThreadType,
+      });
+    } catch (err) {
+      logBackendError("telegram_dice_send_failed", err, { topicId, zaloThreadId, zaloThreadType });
     }
     return;
   }

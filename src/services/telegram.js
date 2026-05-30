@@ -193,6 +193,38 @@ export async function pinTelegramForumMessage(topicId, messageId) {
   });
 }
 
+export async function sendStickerToForum(topicId, stickerSource, caption) {
+  if (!FORUM_CHAT_ID) throw new Error("TELEGRAM_FORUM_CHAT_ID is not configured.");
+  logBackend("sendStickerToForum", { topicId, hasCaption: !!caption, sourceType: /^https?:\/\//i.test(String(stickerSource || "")) ? "url" : "base64" });
+  const form = new FormData();
+  form.append("chat_id", String(FORUM_CHAT_ID));
+  form.append("message_thread_id", String(topicId));
+  if (caption) form.append("caption", caption);
+
+  const source = String(stickerSource || "").trim();
+  if (!source) throw new Error("Missing sticker source for Telegram relay.");
+
+  if (/^https?:\/\//i.test(source)) {
+    form.append("photo", source);
+  } else {
+    const cleaned = source.replace(/^data:image\/[^;]+;base64,/, "");
+    form.append("photo", new Blob([Buffer.from(cleaned, "base64")], { type: "image/png" }), "sticker.png");
+  }
+
+  const url = `${TELEGRAM_API_BASE}/bot${TELEGRAM_BOT_TOKEN}/sendPhoto`;
+  const res = await fetch(url, {
+    method: "POST",
+    body: form,
+  });
+  const data = await res.json();
+  if (!data.ok) {
+    logBackendError("sendStickerToForum_error", new TelegramApiError("sendStickerToForum", data));
+    throw new TelegramApiError("sendStickerToForum", data);
+  }
+  logBackend("sendStickerToForum_success", { topicId });
+  return data.result;
+}
+
 export async function sendVideoToForum(topicId, base64Video, caption) {
   if (!FORUM_CHAT_ID) throw new Error("TELEGRAM_FORUM_CHAT_ID is not configured.");
   logBackend("sendVideoToForum", { topicId, hasCaption: !!caption, sourceType: /^https?:\/\//i.test(String(base64Video || "")) ? "url" : "base64" });

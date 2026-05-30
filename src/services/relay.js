@@ -411,7 +411,16 @@ export async function sendZaloRelayToTelegramTopic(message, destinationTopicInfo
       ? caption.replace(/\[(Tin nhắn đính kèm|Tin nhắn trống)\]/i, contentCaption)
       : caption || contentCaption;
 
-  const { sendPhotoToForum, sendVideoToForum } = await import("./telegram.js");
+  const { sendPhotoToForum, sendVideoToForum, sendStickerToForum } = await import("./telegram.js");
+
+  const sticker = (await import("../utils/formatting.js")).extractZaloStickerFromMessage(message);
+  if (sticker) {
+    const stickerCaption = `[Sticker${sticker.stickerId ? ` #${sticker.stickerId}` : ""}]`;
+    if (sticker.source) {
+      return sendStickerToForum(destinationTopicInfo.topicId, sticker.source, stickerCaption);
+    }
+    return sendForumMessage(destinationTopicInfo.topicId, stickerCaption);
+  }
 
   if (media?.kind === "photo" && media.source) {
     return sendPhotoToForum(destinationTopicInfo.topicId, media.source, resolvedCaption);

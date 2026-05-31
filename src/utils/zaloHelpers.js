@@ -8,11 +8,11 @@ export function resolvedThreadIdForZaloMessage(message) {
     const uidTo = String(message?.data?.uidTo || "");
     const rawThreadId = String(message?.threadId || "");
 
-    // Use conversation partner's ID for consistent threadKey regardless of isSelf.
-    // Self (Me → Alice): partner = uidTo (Alice)
-    // Non-self (Alice → Me): partner = uidFrom (Alice)
+    // zca-js sets threadId = uidFrom for direct messages.
+    // Non-self: rawThreadId === uidFrom → return uidTo (conversation key = my ID).
+    // Self: return uidFrom (my ID) to match non-self key for backward compat.
     if (message?.isSelf) {
-      const resolvedId = uidTo || rawThreadId || uidFrom || "";
+      const resolvedId = uidFrom || rawThreadId || uidTo || "";
       logBackend("zalo_self_thread_resolution", {
         threadId: rawThreadId || null,
         uidFrom: uidFrom || null,
@@ -21,7 +21,8 @@ export function resolvedThreadIdForZaloMessage(message) {
       });
       return resolvedId;
     }
-    return uidFrom || rawThreadId || uidTo || "";
+    if (uidTo && rawThreadId === uidFrom) return uidTo;
+    return rawThreadId || uidTo || uidFrom || "";
   }
 
   return String(message?.threadId || "");

@@ -205,7 +205,20 @@ export async function sendStickerToForum(topicId, stickerSource, caption) {
   if (!source) throw new Error("Missing sticker source for Telegram relay.");
 
   if (/^https?:\/\//i.test(source)) {
-    form.append("photo", source);
+    // Download sticker ourselves to bypass Zalo CDN auth restrictions
+    try {
+      const dlRes = await fetch(source);
+      if (dlRes.ok) {
+        const buf = Buffer.from(await dlRes.arrayBuffer());
+        const ext = (dlRes.headers.get("content-type") || "").includes("png") ? "png" : "webp";
+        form.append("photo", new Blob([buf], { type: `image/${ext}` }), `sticker.${ext}`);
+      } else {
+        throw new Error(`HTTP ${dlRes.status}`);
+      }
+    } catch (dlErr) {
+      logBackend("sendStickerToForum_download_fallback", { error: dlErr?.message || String(dlErr) });
+      form.append("photo", source); // fallback: let Telegram try to fetch it
+    }
   } else {
     const cleaned = source.replace(/^data:image\/[^;]+;base64,/, "");
     form.append("photo", new Blob([Buffer.from(cleaned, "base64")], { type: "image/png" }), "sticker.png");

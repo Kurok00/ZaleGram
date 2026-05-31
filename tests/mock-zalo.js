@@ -83,6 +83,32 @@ export class MockAPI {
     return result;
   }
 
+  async getStickersDetail(stickerId) {
+    const ids = Array.isArray(stickerId) ? stickerId : [stickerId];
+    return ids.map(id => ({
+      id: Number(id),
+      cateId: 0,
+      type: 0,
+      text: "",
+      uri: "",
+      fkey: 0,
+      status: 1,
+      stickerUrl: `http://example.com/sticker_${id}.webp`,
+      stickerSpriteUrl: "",
+      stickerWebpUrl: null,
+      totalFrames: 0,
+      duration: 0,
+      effectId: 0,
+      checksum: "",
+      ext: 0,
+      source: 0,
+      fss: null,
+      fssInfo: null,
+      version: 0,
+      extInfo: null,
+    }));
+  }
+
   async getAllFriends() {
     return this._friends;
   }

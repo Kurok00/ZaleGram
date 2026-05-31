@@ -400,8 +400,8 @@ export async function syncGroupTopicName(session, userId, message, topicInfo) {
 }
 
 // --- Send Zalo Relay to Telegram Topic ---
-export async function sendZaloRelayToTelegramTopic(message, destinationTopicInfo, caption) {
-  logBackend("sendZaloRelayToTelegramTopic", { topicId: destinationTopicInfo?.topicId, captionLen: (caption || "").length });
+export async function sendZaloRelayToTelegramTopic(message, destinationTopicInfo, caption, api) {
+  logBackend("sendZaloRelayToTelegramTopic", { topicId: destinationTopicInfo?.topicId, captionLen: (caption || "").length, hasApi: !!api });
   const { extractZaloMediaFromMessage, messageCaptionFromContent } = await import("../utils/formatting.js");
   let sentMessage = null;
   const media = extractZaloMediaFromMessage(message);
@@ -416,8 +416,20 @@ export async function sendZaloRelayToTelegramTopic(message, destinationTopicInfo
   const sticker = (await import("../utils/formatting.js")).extractZaloStickerFromMessage(message);
   if (sticker) {
     const stickerCaption = `[Sticker${sticker.stickerId ? ` #${sticker.stickerId}` : ""}]`;
-    if (sticker.source) {
-      return sendStickerToForum(destinationTopicInfo.topicId, sticker.source, stickerCaption);
+    let stickerSource = sticker.source;
+    if (!stickerSource && sticker.stickerId && api?.getStickersDetail) {
+      try {
+        const details = await api.getStickersDetail(Number(sticker.stickerId));
+        if (Array.isArray(details) && details.length > 0 && details[0].stickerUrl) {
+          stickerSource = details[0].stickerUrl;
+          logBackend("sticker_url_resolved_via_api", { stickerId: sticker.stickerId, stickerUrl: stickerSource });
+        }
+      } catch (err) {
+        logBackendError("sticker_url_resolve_failed", err, { stickerId: sticker.stickerId });
+      }
+    }
+    if (stickerSource) {
+      return sendStickerToForum(destinationTopicInfo.topicId, stickerSource, stickerCaption);
     }
     return sendForumMessage(destinationTopicInfo.topicId, stickerCaption);
   }
@@ -715,7 +727,8 @@ export async function ensureRelayBridge(session, userId, chatId) {
         sentMessage = await sendZaloRelayToTelegramTopic(
           message,
           destinationTopicInfo,
-          formatZaloRelayMessage(message, { pendingBind })
+          formatZaloRelayMessage(message, { pendingBind }),
+          session.api
         );
       } catch (sendError) {
         if (!isTelegramMessageThreadNotFound(sendError)) throw sendError;
@@ -735,7 +748,8 @@ export async function ensureRelayBridge(session, userId, chatId) {
           sentMessage = await sendZaloRelayToTelegramTopic(
             message,
             destinationTopicInfo,
-            formatZaloRelayMessage(message, { pendingBind: false })
+            formatZaloRelayMessage(message, { pendingBind: false }),
+            session.api
           );
           logBackend("zalo_relay_recreated_topic_success", {
             userId: String(userId),
@@ -750,7 +764,8 @@ export async function ensureRelayBridge(session, userId, chatId) {
           sentMessage = await sendZaloRelayToTelegramTopic(
             message,
             destinationTopicInfo,
-            formatZaloRelayMessage(message, { pendingBind: false })
+            formatZaloRelayMessage(message, { pendingBind: false }),
+            session.api
           );
           logBackend("zalo_relay_group_topic_recreated", {
             userId: String(userId),
@@ -765,7 +780,8 @@ export async function ensureRelayBridge(session, userId, chatId) {
           sentMessage = await sendZaloRelayToTelegramTopic(
             message,
             destinationTopicInfo,
-            formatZaloRelayMessage(message, { pendingBind: false })
+            formatZaloRelayMessage(message, { pendingBind: false }),
+            session.api
           );
           logBackend("zalo_relay_direct_topic_recreated", {
             userId: String(userId),

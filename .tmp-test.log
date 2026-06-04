@@ -1,0 +1,164 @@
+TAP version 13
+# Subtest: ZaleGram
+    # Subtest: login/logout flow
+    not ok 1 - login/logout flow
+      ---
+      duration_ms: 0
+      type: 'test'
+      location: '/tmp/workspace/Kurok00/ZaleGram/tests/run.js:106:3'
+      failureType: 'cancelledByParent'
+      error: 'test did not finish before its parent and was cancelled'
+      code: 'ERR_TEST_FAILURE'
+      ...
+    # Subtest: Zalo message relay
+    not ok 2 - Zalo message relay
+      ---
+      duration_ms: 0
+      type: 'test'
+      location: '/tmp/workspace/Kurok00/ZaleGram/tests/run.js:120:3'
+      failureType: 'cancelledByParent'
+      error: 'test did not finish before its parent and was cancelled'
+      code: 'ERR_TEST_FAILURE'
+      ...
+    # Subtest: isSelf message relay (same topic as non-self)
+    not ok 3 - isSelf message relay (same topic as non-self)
+      ---
+      duration_ms: 0
+      type: 'test'
+      location: '/tmp/workspace/Kurok00/ZaleGram/tests/run.js:153:3'
+      failureType: 'cancelledByParent'
+      error: 'test did not finish before its parent and was cancelled'
+      code: 'ERR_TEST_FAILURE'
+      ...
+    # Subtest: state persistence (credentials)
+    not ok 4 - state persistence (credentials)
+      ---
+      duration_ms: 0
+      type: 'test'
+      location: '/tmp/workspace/Kurok00/ZaleGram/tests/run.js:188:3'
+      failureType: 'cancelledByParent'
+      error: 'test did not finish before its parent and was cancelled'
+      code: 'ERR_TEST_FAILURE'
+      ...
+    # Subtest: unbind shared topics
+    not ok 5 - unbind shared topics
+      ---
+      duration_ms: 0
+      type: 'test'
+      location: '/tmp/workspace/Kurok00/ZaleGram/tests/run.js:201:3'
+      failureType: 'cancelledByParent'
+      error: 'test did not finish before its parent and was cancelled'
+      code: 'ERR_TEST_FAILURE'
+      ...
+    # Subtest: refresh validates without crashing
+    not ok 6 - refresh validates without crashing
+      ---
+      duration_ms: 0
+      type: 'test'
+      location: '/tmp/workspace/Kurok00/ZaleGram/tests/run.js:232:3'
+      failureType: 'cancelledByParent'
+      error: 'test did not finish before its parent and was cancelled'
+      code: 'ERR_TEST_FAILURE'
+      ...
+    # Subtest: Telegram -> Zalo relay via forum reply
+    not ok 7 - Telegram -> Zalo relay via forum reply
+      ---
+      duration_ms: 0
+      type: 'test'
+      location: '/tmp/workspace/Kurok00/ZaleGram/tests/run.js:251:3'
+      failureType: 'cancelledByParent'
+      error: 'test did not finish before its parent and was cancelled'
+      code: 'ERR_TEST_FAILURE'
+      ...
+    # Subtest: Zalo sticker relay to Telegram
+    not ok 8 - Zalo sticker relay to Telegram
+      ---
+      duration_ms: 0
+      type: 'test'
+      location: '/tmp/workspace/Kurok00/ZaleGram/tests/run.js:285:3'
+      failureType: 'cancelledByParent'
+      error: 'test did not finish before its parent and was cancelled'
+      code: 'ERR_TEST_FAILURE'
+      ...
+    # Subtest: Telegram dice relay to Zalo
+    not ok 9 - Telegram dice relay to Zalo
+      ---
+      duration_ms: 0
+      type: 'test'
+      location: '/tmp/workspace/Kurok00/ZaleGram/tests/run.js:312:3'
+      failureType: 'cancelledByParent'
+      error: 'test did not finish before its parent and was cancelled'
+      code: 'ERR_TEST_FAILURE'
+      ...
+    # Subtest: /bind group to shared topic
+    not ok 10 - /bind group to shared topic
+      ---
+      duration_ms: 0
+      type: 'test'
+      location: '/tmp/workspace/Kurok00/ZaleGram/tests/run.js:352:3'
+      failureType: 'cancelledByParent'
+      error: 'test did not finish before its parent and was cancelled'
+      code: 'ERR_TEST_FAILURE'
+      ...
+    # Subtest: /cleanup runs without error
+    not ok 11 - /cleanup runs without error
+      ---
+      duration_ms: 0
+      type: 'test'
+      location: '/tmp/workspace/Kurok00/ZaleGram/tests/run.js:395:3'
+      failureType: 'cancelledByParent'
+      error: 'test did not finish before its parent and was cancelled'
+      code: 'ERR_TEST_FAILURE'
+      ...
+    # Subtest: /friends command with mock friends
+    not ok 12 - /friends command with mock friends
+      ---
+      duration_ms: 0
+      type: 'test'
+      location: '/tmp/workspace/Kurok00/ZaleGram/tests/run.js:419:3'
+      failureType: 'cancelledByParent'
+      error: 'test did not finish before its parent and was cancelled'
+      code: 'ERR_TEST_FAILURE'
+      ...
+    # Subtest: deleteFriendListTopicInfo clears friend_list relay thread key
+    not ok 13 - deleteFriendListTopicInfo clears friend_list relay thread key
+      ---
+      duration_ms: 0
+      type: 'test'
+      location: '/tmp/workspace/Kurok00/ZaleGram/tests/run.js:448:3'
+      failureType: 'cancelledByParent'
+      error: 'test did not finish before its parent and was cancelled'
+      code: 'ERR_TEST_FAILURE'
+      ...
+    # Subtest: duplicate group messages create only one topic
+    not ok 14 - duplicate group messages create only one topic
+      ---
+      duration_ms: 0
+      type: 'test'
+      location: '/tmp/workspace/Kurok00/ZaleGram/tests/run.js:461:3'
+      failureType: 'cancelledByParent'
+      error: 'test did not finish before its parent and was cancelled'
+      code: 'ERR_TEST_FAILURE'
+      ...
+    1..14
+not ok 1 - ZaleGram
+  ---
+  duration_ms: 8.462551
+  type: 'suite'
+  location: '/tmp/workspace/Kurok00/ZaleGram/tests/run.js:49:1'
+  failureType: 'hookFailed'
+  error: "Cannot find package 'node-fetch' imported from /tmp/workspace/Kurok00/ZaleGram/src/services/telegram.js"
+  code: 'ERR_MODULE_NOT_FOUND'
+  stack: |-
+    Object.getPackageJSONURL (node:internal/modules/package_json_reader:301:9)
+    packageResolve (node:internal/modules/esm/resolve:768:81)
+    moduleResolve (node:internal/modules/esm/resolve:859:18)
+    defaultResolve (node:internal/modules/esm/resolve:992:11)
+    #cachedDefaultResolve (node:internal/modules/esm/loader:691:20)
+    #resolveAndMaybeBlockOnLoaderThread (node:internal/modules/esm/loader:708:38)
+    ModuleLoader.resolveSync (node:internal/modules/esm/loader:740:52)
+    #resolve (node:internal/modules/esm/loader:673:17)
+    ModuleLoader.getOrCreateModuleJob (node:internal/modules/esm/loader:593:35)
+    ModuleJob.syncLink (node:internal/modules/esm/module_job:163:33)
+  ...
+# Interrupted while running: tests/run.js at /tmp/workspace/Kurok00/ZaleGram/tests/run.js:1:1

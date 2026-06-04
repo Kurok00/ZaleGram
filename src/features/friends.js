@@ -7,9 +7,11 @@ import {
   getFriendListTopicInfo,
   setRelayTopicInfo,
   setFriendListTopicInfo,
+  deleteRelayTopicInfo,
+  deleteFriendListTopicInfo,
   getTopicMapping,
 } from "../models/state.js";
-import { sendMessage, sendForumMessage, tg } from "../services/telegram.js";
+import { sendMessage, sendForumMessage, tg, isTelegramMessageThreadNotFound } from "../services/telegram.js";
 
 // --- Normalize Friend Collection ---
 export function normalizeFriendCollection(result) {
@@ -222,7 +224,21 @@ export async function renderFriendListTopic(userId, chatId, page = 0, sourceMess
     inline_keyboard: buildFriendListKeyboard(userId, friends, page),
   };
 
-  await sendForumMessage(topicInfo.topicId, text, { reply_markup: keyboard });
+  const normalizedUserId = String(userId);
+  const threadKey = `friend_list:${normalizedUserId}`;
+  try {
+    await sendForumMessage(topicInfo.topicId, text, { reply_markup: keyboard });
+  } catch (error) {
+    if (!isTelegramMessageThreadNotFound(error)) throw error;
+    logBackendError("friend_list_stale_topic_detected", error, {
+      userId: normalizedUserId,
+      staleTopicId: topicInfo?.topicId ?? null,
+    });
+    deleteFriendListTopicInfo(normalizedUserId, "telegram_message_thread_not_found");
+    deleteRelayTopicInfo(threadKey, "telegram_message_thread_not_found");
+    const recreated = await ensureFriendListTopic(session, normalizedUserId);
+    await sendForumMessage(recreated.topicInfo.topicId, text, { reply_markup: keyboard });
+  }
 
   if (sourceMessage?.message_thread_id && chatId === FORUM_CHAT_ID) {
     const sourceTopicMapping = getTopicMapping(sourceMessage.message_thread_id);

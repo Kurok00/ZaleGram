@@ -69,6 +69,7 @@ describe("ZaleGram", () => {
       getSharedTopicBindings, getGroupNameCache,
       initializeRelayState, findSharedTopicBinding, setSharedTopicBinding,
       saveCredentials, loadCredentials, deleteCredentials,
+      setFriendListTopicInfo, deleteFriendListTopicInfo,
     } = await import("../src/models/state.js");
 
     bot = {
@@ -82,6 +83,7 @@ describe("ZaleGram", () => {
       getSharedTopicBindings, getGroupNameCache,
       initializeRelayState, findSharedTopicBinding, setSharedTopicBinding,
       saveCredentials, loadCredentials, deleteCredentials,
+      setFriendListTopicInfo, deleteFriendListTopicInfo,
     };
 
     cleanup(bot);
@@ -441,6 +443,19 @@ describe("ZaleGram", () => {
     assert.ok(hasFriendListTopic, "Friend List topic should be created");
 
     await teardown(userId, chatId);
+  });
+
+  it("deleteFriendListTopicInfo clears friend_list relay thread key", async () => {
+    const userId = 99887766;
+    const threadKey = `friend_list:${userId}`;
+    const topicInfo = { topicId: 4321, topicName: "Friend List", userId: String(userId), kind: "friend_list" };
+
+    bot.getRelayThreadTopics().set(threadKey, topicInfo);
+    bot.setFriendListTopicInfo(userId, topicInfo);
+    assert.ok(bot.getRelayThreadTopics().has(threadKey), "friend_list thread key should exist before delete");
+
+    bot.deleteFriendListTopicInfo(userId, "test_cleanup");
+    assert.ok(!bot.getRelayThreadTopics().has(threadKey), "friend_list thread key should be removed");
   });
 
   it("duplicate group messages create only one topic", async () => {

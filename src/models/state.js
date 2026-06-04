@@ -323,8 +323,10 @@ export function deleteFriendListTopicInfo(userId, reason) {
   const normalizedUserId = String(userId);
   const topicInfo = relayFriendListTopics.get(normalizedUserId);
   if (!topicInfo) return;
+  const threadKey = `friend_list:${normalizedUserId}`;
 
   relayFriendListTopics.delete(normalizedUserId);
+  relayThreadTopics.delete(threadKey);
   if (topicInfo.topicId) relayTopicThreads.delete(String(topicInfo.topicId));
   if (topicInfo.topicId) deleteRelayTopicAvatarRecord(topicInfo.topicId);
   logBackend("friend_list_topic_deleted", {
